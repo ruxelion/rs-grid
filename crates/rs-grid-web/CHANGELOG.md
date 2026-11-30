@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/ruxelion/rs-grid/compare/rs-grid-web-v0.1.21...rs-grid-web-v0.2.0) - 2026-11-30
+
+### Added
+
+- [**breaking**] row drag (move rows) + tree polish + group-by-department demo
+- hierarchical rows (tree data)
+
 ## [0.1.21](https://github.com/ruxelion/rs-grid/compare/rs-grid-web-v0.1.20...rs-grid-web-v0.1.21) - 2026-11-27
 
 ### Other
