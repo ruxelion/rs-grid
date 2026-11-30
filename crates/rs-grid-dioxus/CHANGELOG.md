@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.16](https://github.com/ruxelion/rs-grid/compare/rs-grid-dioxus-v0.2.15...rs-grid-dioxus-v0.2.16) - 2026-11-30
+
+### Other
+
+- updated the following local packages: rs-grid-core, rs-grid-scene, rs-grid-web
+
 ## [0.2.15](https://github.com/ruxelion/rs-grid/compare/rs-grid-dioxus-v0.2.14...rs-grid-dioxus-v0.2.15) - 2026-11-27
 
 ### Other
