@@ -80,6 +80,25 @@ impl GridState {
                     old_flex: cur_flex,
                 }
             }
+            UndoEntry::MoveRow {
+                row,
+                index,
+                parent_override,
+            } => {
+                let previous = self.apply_tracked_row_move(
+                    *row,
+                    crate::row_move::ResolvedMove {
+                        index: *index,
+                        parent_override: *parent_override,
+                    },
+                    |_| {},
+                );
+                UndoEntry::MoveRow {
+                    row: *row,
+                    index: previous.index,
+                    parent_override: previous.parent_override,
+                }
+            }
             UndoEntry::MoveColumn { from_idx, to_idx } => {
                 let col = self.model.columns.remove(*from_idx);
                 self.model.columns.insert(*to_idx, col);

@@ -380,6 +380,14 @@ mirrors `visible_row_count()` via `on_row_expansion_changed`):
 - `dblclick on a chevron does not open the editor`
 - `keyboard: Arrow Right expands, Arrow Left collapses, Enter toggles`
 - `Arrow Right off the tree column still moves the selection`
+- `row drag` (the Name column has a drag handle; `tree-rows` span = visible
+  names, refreshed by `on_rows_reordered`): reorder roots + Ctrl+Z, drop
+  inside a row to reparent, drop onto a collapsed group, Escape cancels,
+  handle disabled while sorted
+- `group by department` (harness button "Group by department" →
+  `example_common::build_grouped_model`: one parent row per department,
+  employees as children): groups the rows, Arrow Right expands, off restores
+  the flat grid
 
 `e2e/tests/csp.spec.ts` — Content Security Policy, no violations on load.
 

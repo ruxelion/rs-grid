@@ -388,6 +388,11 @@ pub struct ColumnDef {
     /// `cell_buttons` being non-empty). See
     /// [`ColumnDef::are_cell_buttons_visible`].
     pub cell_buttons_visible: Option<CellButtonsVisible>,
+    /// Show a row-drag handle (six-dot grip) at the start of this
+    /// column's cells — AG Grid's `rowDrag`. Dragging it moves the row
+    /// (see `GridCommand::MoveRow`). The handle is disabled while a sort
+    /// or a filter is active. `false` by default.
+    pub row_drag: bool,
 }
 
 impl ColumnDef {
@@ -415,6 +420,7 @@ impl ColumnDef {
             decorator: None,
             cell_buttons: Vec::new(),
             cell_buttons_visible: None,
+            row_drag: false,
         }
     }
 
@@ -571,6 +577,13 @@ impl ColumnDef {
         model: &GridModel,
     ) -> Option<CellDecoration> {
         self.decorator.as_ref().and_then(|d| d.evaluate(row, model))
+    }
+
+    /// Show the row-drag handle in this column (see
+    /// [`ColumnDef::row_drag`]). Returns `self` for chaining.
+    pub fn with_row_drag(mut self) -> Self {
+        self.row_drag = true;
+        self
     }
 
     /// Set the cell buttons. Returns `self` for chaining.

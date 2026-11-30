@@ -3445,6 +3445,7 @@ SceneFrame {
     button_zones: [],
     footer_zones: [],
     tree_zones: [],
+    row_drag_zones: [],
     viewport_width: 800.0,
     viewport_height: 400.0,
     dpr: 1.0,

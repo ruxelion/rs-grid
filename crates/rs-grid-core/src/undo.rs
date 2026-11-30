@@ -17,6 +17,13 @@ pub(crate) enum UndoEntry {
     },
     /// Reverse a column move.
     MoveColumn { from_idx: usize, to_idx: usize },
+    /// Put a moved row back: its position in the manual order (counted
+    /// with the row removed) and its parent override.
+    MoveRow {
+        row: u64,
+        index: usize,
+        parent_override: Option<Option<u64>>,
+    },
 }
 
 /// Maximum number of entries in the undo stack. Once

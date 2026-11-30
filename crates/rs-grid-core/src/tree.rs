@@ -388,6 +388,11 @@ impl TreeState {
         self.index.depth(physical)
     }
 
+    /// Children of a physical row, in display order.
+    pub fn children(&self, physical: u64) -> &[u64] {
+        self.index.children(physical)
+    }
+
     /// Whether a physical row has children.
     pub fn has_children(&self, physical: u64) -> bool {
         self.index.has_children(physical)

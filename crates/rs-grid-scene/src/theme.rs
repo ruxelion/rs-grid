@@ -242,11 +242,37 @@ pub struct Theme {
     /// width of the chevron slot reserved in front of every row's content
     /// in the tree column (leaves keep the slot empty so siblings align).
     pub tree_indent: f64,
-    /// Size (width of the collapsed ▸ / height of the expanded ▾) of the
-    /// tree chevron in logical pixels.
-    pub tree_chevron_size: f64,
-    /// Color of the tree chevron.
+    /// Color of the tree chevron. Defaults to `header_filter_icon` so the
+    /// chevron reads as the same kind of line icon as the header's filter
+    /// / menu icons; its hover background reuses
+    /// `header_menu_icon_hover_bg` / `header_menu_icon_radius`.
     pub tree_chevron_color: Color,
+
+    // ── row drag (move rows) ───────────────────────────────────────────
+    /// Width of the row-drag handle slot in logical pixels (the handle is
+    /// centered in it; cell content starts after it).
+    pub row_drag_handle_width: f64,
+    /// Diameter of each of the handle's six dots in logical pixels.
+    pub row_drag_dot_size: f64,
+    /// Color of the handle's dots while rows can be moved.
+    pub row_drag_handle_color: Color,
+    /// Color of the handle's dots while moves are disabled (active sort
+    /// or filter).
+    pub row_drag_handle_disabled_color: Color,
+    /// Color of the drop line on the boundary a dragged row lands on.
+    /// Defaults to `selection_border` (a drop *inside* a row is shown with
+    /// the selection colors too).
+    pub row_drop_indicator: Color,
+    /// Width of the drop indicator line / outline in logical pixels.
+    pub row_drop_line_width: f64,
+    /// Ghost outline while the pointer is over a spot the dragged row
+    /// cannot be dropped on (a parent over its own descendants).
+    pub row_drop_forbidden: Color,
+    /// Opacity of the row or column being dragged (a row's gutter number
+    /// included), `0.0` (invisible) to `1.0` (unchanged) — AG Grid shows it
+    /// semi-transparent. Implemented as a wash of `bg` over it, see
+    /// [`Theme::drag_source_wash`].
+    pub row_drag_source_opacity: f64,
 
     // ── spacing
     // ──────────────────────────────────────────────────────────────
@@ -265,8 +291,6 @@ pub struct Theme {
 
     // ── column drag
     // ───────────────────────────────────────────────────────────
-    /// Dim overlay drawn over the source column header during a column drag.
-    pub drag_overlay: Color,
     /// Background of the ghost header that follows the cursor during a column
     /// drag (semi-transparent version of `header_bg`).
     pub drag_ghost_bg: Color,
@@ -422,6 +446,18 @@ pub struct Theme {
 }
 
 impl Theme {
+    /// The `bg` wash that fades a dragged row or column to
+    /// `row_drag_source_opacity`.
+    pub fn drag_source_wash(&self) -> Color {
+        let opacity = self.row_drag_source_opacity.clamp(0.0, 1.0);
+        Color::rgba(
+            self.bg.r,
+            self.bg.g,
+            self.bg.b,
+            (255.0 * (1.0 - opacity)).round() as u8,
+        )
+    }
+
     /// Light theme — AG Grid Quartz-inspired.
     /// Must stay in sync with `example-common/themes/light.css`.
     pub fn light() -> Self {
@@ -513,9 +549,17 @@ impl Theme {
             checkbox_checked_bg: Color::rgb(66, 42, 213),
             checkbox_mark_color: Color::rgb(255, 255, 255),
             // tree data
-            tree_indent: 16.0,
-            tree_chevron_size: 10.0,
-            tree_chevron_color: Color::rgb(100, 116, 139),
+            tree_indent: 22.0,
+            tree_chevron_color: Color::rgba(24, 29, 31, 180),
+            // row drag
+            row_drag_handle_width: 20.0,
+            row_drag_dot_size: 2.5,
+            row_drag_handle_color: Color::rgb(148, 163, 184),
+            row_drag_handle_disabled_color: Color::rgba(148, 163, 184, 90),
+            row_drop_indicator: Color::rgba(33, 150, 243, 217),
+            row_drop_line_width: 2.0,
+            row_drop_forbidden: Color::rgb(220, 38, 38),
+            row_drag_source_opacity: 0.5,
             // spacing
             cell_padding: 12.0,
             // scrollbar
@@ -523,7 +567,6 @@ impl Theme {
             scrollbar_radius: 4.0,
             scrollbar_inset: 3.0,
             // column drag
-            drag_overlay: Color::rgba(0, 0, 0, 8),
             drag_ghost_bg: Color::rgb(248, 249, 251),
             drag_ghost_text: Color::rgb(24, 29, 31),
             drag_insert_line_width: 1.0,
@@ -683,9 +726,17 @@ impl Theme {
             checkbox_checked_bg: Color::rgb(99, 80, 240),
             checkbox_mark_color: Color::rgb(255, 255, 255),
             // tree data
-            tree_indent: 16.0,
-            tree_chevron_size: 10.0,
-            tree_chevron_color: Color::rgb(160, 168, 180),
+            tree_indent: 22.0,
+            tree_chevron_color: Color::rgba(176, 176, 176, 178),
+            // row drag
+            row_drag_handle_width: 20.0,
+            row_drag_dot_size: 2.5,
+            row_drag_handle_color: Color::rgb(120, 126, 135),
+            row_drag_handle_disabled_color: Color::rgba(120, 126, 135, 90),
+            row_drop_indicator: Color::rgba(60, 130, 245, 230),
+            row_drop_line_width: 2.0,
+            row_drop_forbidden: Color::rgb(248, 113, 113),
+            row_drag_source_opacity: 0.5,
             // spacing
             cell_padding: 12.0,
             // scrollbar
@@ -693,7 +744,6 @@ impl Theme {
             scrollbar_radius: 4.0,
             scrollbar_inset: 3.0,
             // column drag
-            drag_overlay: Color::rgba(0, 0, 0, 8),
             drag_ghost_bg: Color::rgb(44, 44, 46),
             drag_ghost_text: Color::rgb(176, 176, 176),
             drag_insert_line_width: 1.0,
@@ -853,9 +903,17 @@ impl Theme {
             checkbox_checked_bg: Color::rgb(99, 80, 240),
             checkbox_mark_color: Color::rgb(255, 255, 255),
             // tree data
-            tree_indent: 16.0,
-            tree_chevron_size: 10.0,
-            tree_chevron_color: Color::rgb(150, 158, 170),
+            tree_indent: 22.0,
+            tree_chevron_color: Color::rgba(173, 186, 199, 178),
+            // row drag
+            row_drag_handle_width: 20.0,
+            row_drag_dot_size: 2.5,
+            row_drag_handle_color: Color::rgb(110, 118, 130),
+            row_drag_handle_disabled_color: Color::rgba(110, 118, 130, 90),
+            row_drop_indicator: Color::rgba(56, 139, 253, 217),
+            row_drop_line_width: 2.0,
+            row_drop_forbidden: Color::rgb(248, 113, 113),
+            row_drag_source_opacity: 0.5,
             // spacing
             cell_padding: 12.0,
             // scrollbar
@@ -863,7 +921,6 @@ impl Theme {
             scrollbar_radius: 4.0,
             scrollbar_inset: 3.0,
             // column drag
-            drag_overlay: Color::rgba(0, 0, 0, 8),
             drag_ghost_bg: Color::rgb(45, 51, 59),
             drag_ghost_text: Color::rgb(173, 186, 199),
             drag_insert_line_width: 1.0,
@@ -1116,6 +1173,18 @@ mod tests {
     #[test]
     fn light_header_font_bold() {
         assert!(Theme::light().header_font_bold);
+    }
+
+    #[test]
+    fn drag_source_wash_is_bg_at_the_complementary_alpha() {
+        let mut t = Theme::light();
+        t.row_drag_source_opacity = 0.25;
+        let w = t.drag_source_wash();
+        assert_eq!((w.r, w.g, w.b), (t.bg.r, t.bg.g, t.bg.b));
+        assert_eq!(w.a, 191); // 255 × 0.75, rounded
+        // Out-of-range opacities are clamped.
+        t.row_drag_source_opacity = 2.0;
+        assert_eq!(t.drag_source_wash().a, 0);
     }
 
     #[test]

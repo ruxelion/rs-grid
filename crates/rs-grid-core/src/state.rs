@@ -3,6 +3,7 @@ mod cmd_column;
 mod cmd_edit;
 mod cmd_meta;
 mod cmd_row_check;
+mod cmd_row_move;
 mod cmd_scroll;
 mod cmd_search;
 mod cmd_selection;
@@ -29,7 +30,8 @@ use crate::{
 ///
 /// # Undo history
 ///
-/// Cell edits, pastes, column resizes and column moves are recorded in an
+/// Cell edits, pastes, column resizes, column moves and row moves are
+/// recorded in an
 /// internal undo stack capped at **100 entries**. Once the cap is reached
 /// the oldest entry is evicted (FIFO). Selection and scroll changes are
 /// not undoable.
@@ -82,6 +84,9 @@ pub struct GridState {
     /// rows the same way dragging a text/file selection does, instead
     /// of only ever growing the checked set.
     checked_row_last_extend: Option<u64>,
+    /// Row being dragged and the move that puts it back where the drag
+    /// started (set by the first `PreviewRowMove`).
+    row_drag_origin: Option<(u64, crate::row_move::ResolvedMove)>,
     /// Undo/redo history.
     history: UndoHistory,
 }
@@ -141,6 +146,7 @@ impl GridState {
             checked_rows: HashSet::new(),
             checked_row_anchor: None,
             checked_row_last_extend: None,
+            row_drag_origin: None,
             history: UndoHistory::default(),
         };
         // A model built with the footer already shown reserves its
@@ -249,6 +255,11 @@ impl GridState {
             | GridCommand::SetRowExpanded { .. }
             | GridCommand::ExpandAll
             | GridCommand::CollapseAll => self.cmd_tree(cmd),
+
+            GridCommand::MoveRow { .. }
+            | GridCommand::PreviewRowMove { .. }
+            | GridCommand::CommitRowMove
+            | GridCommand::CancelRowMove => self.cmd_row_move(cmd),
         }
     }
 
@@ -822,6 +833,7 @@ mod tests {
             decorator: None,
             cell_buttons: Vec::new(),
             cell_buttons_visible: None,
+            row_drag: false,
         }];
         // base64-like key + short label
         let mut row = RowRecord::new(0);
@@ -2275,6 +2287,7 @@ mod tests {
             decorator: None,
             cell_buttons: Vec::new(),
             cell_buttons_visible: None,
+            row_drag: false,
         }];
         let mut row = RowRecord::new(0);
         row.set("img", "photo.png");
@@ -2326,6 +2339,7 @@ mod tests {
             decorator: None,
             cell_buttons: Vec::new(),
             cell_buttons_visible: None,
+            row_drag: false,
         }];
         let mut row = RowRecord::new(0);
         row.set("v", "1234.5");
@@ -2377,6 +2391,7 @@ mod tests {
                 ButtonDef::new("delete", "Delete", ButtonStyle::Danger),
             ],
             cell_buttons_visible: None,
+            row_drag: false,
         }];
         let row = RowRecord::new(0);
         let model = GridModel::new(cols, vec![row], 30.0, 40.0);

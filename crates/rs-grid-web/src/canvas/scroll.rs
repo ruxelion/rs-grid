@@ -336,7 +336,14 @@ fn edge_velocity(pos: f64, lo: f64, hi: f64, ticks: u32) -> f64 {
 impl GridCanvas {
     /// Called on every mousemove while `ActiveDrag::Cell` is active.
     /// Starts, updates, or stops the edge auto-scroll interval.
-    pub(super) fn update_cell_drag_scroll(&self, vx: f64, vy: f64) {
+    /// `horizontal = false` restricts the edge zones to the top / bottom
+    /// (row drag only moves vertically).
+    pub(super) fn update_cell_drag_scroll(
+        &self,
+        vx: f64,
+        vy: f64,
+        horizontal: bool,
+    ) {
         let (vp_w, vp_h, header_h) = {
             let s = self.0.state.borrow();
             (
@@ -346,7 +353,7 @@ impl GridCanvas {
             )
         };
         let in_zone = edge_depth(vy, header_h, vp_h).is_some()
-            || edge_depth(vx, 0.0, vp_w).is_some();
+            || (horizontal && edge_depth(vx, 0.0, vp_w).is_some());
 
         if !in_zone {
             // Cursor left the edge zone: stop scroll and reset acceleration.
@@ -392,10 +399,14 @@ impl GridCanvas {
 
     fn step_cell_drag_scroll(&self) {
         use super::ActiveDrag;
-        if !matches!(*self.0.drag.borrow(), Some(ActiveDrag::Cell)) {
-            self.stop_cell_drag_scroll();
-            return;
-        }
+        let row_move = match *self.0.drag.borrow() {
+            Some(ActiveDrag::Cell) => None,
+            Some(ActiveDrag::RowMove { row }) => Some(row),
+            _ => {
+                self.stop_cell_drag_scroll();
+                return;
+            }
+        };
         let (vx, vy) = self.0.drag_last_pos.get();
         let (vp_w, vp_h, header_h) = {
             let s = self.0.state.borrow();
@@ -410,7 +421,11 @@ impl GridCanvas {
         self.0.drag_scroll_ticks.set(ticks);
 
         let dy = edge_velocity(vy, header_h, vp_h, ticks);
-        let dx = edge_velocity(vx, 0.0, vp_w, ticks);
+        let dx = if row_move.is_some() {
+            0.0
+        } else {
+            edge_velocity(vx, 0.0, vp_w, ticks)
+        };
 
         if dx == 0.0 && dy == 0.0 {
             self.stop_cell_drag_scroll();
@@ -418,6 +433,11 @@ impl GridCanvas {
             return;
         }
         self.dispatch(GridCommand::ScrollBy { dx, dy });
+        if let Some(row) = row_move {
+            // Recompute the drop target under the (now scrolled) pointer.
+            self.update_row_drag(row, vx, vy);
+            return;
+        }
         // Re-hit-test after the scroll so the selection extends to the newly
         // visible row/column.  Extract the result before the `if let` so the
         // immutable borrow is released before dispatch tries a mutable one.

@@ -24,8 +24,9 @@ use rs_grid_core::{
     },
     datasource::{FnDataSource, VecDataSource},
     format::{CellAlign, CellElement, CellFormat},
-    model::GridModel,
+    model::{GridModel, GridModelBuilder},
     row::RowRecord,
+    tree::ExpandDepth,
     validation::ValidationRule,
 };
 
@@ -397,6 +398,61 @@ pub fn build_vec_model(row_count: u64, col_count: usize) -> GridModel {
         60.0,
     )
 }
+
+/// Build a tree-mode [`GridModel`] that groups the fake employees by
+/// department — the "group rows by" pattern: one parent row per department
+/// (named after it, with the head count in the email column) whose children
+/// are that department's employees. Backed by a [`VecDataSource`] (rows are
+/// materialized eagerly), so `row_count` is clamped to
+/// [`GROUPED_DEMO_MAX_ROWS`]. Departments start collapsed; the Name column
+/// carries the chevron and a row-drag handle, so an employee can be dropped
+/// into another department (re-parenting) from the demo.
+pub fn build_grouped_model(row_count: u64, col_count: usize) -> GridModel {
+    let mut columns = build_columns(col_count);
+    if let Some(name) = columns.iter_mut().find(|c| c.key == "name") {
+        name.row_drag = true;
+    }
+    let capped = row_count.min(GROUPED_DEMO_MAX_ROWS);
+
+    // Employees bucketed by department, in a stable (alphabetical) order.
+    let mut groups: std::collections::BTreeMap<String, Vec<u64>> =
+        std::collections::BTreeMap::new();
+    for row in 0..capped {
+        let dept = fake_data::fake_cell(row, "dept").unwrap_or_default();
+        groups.entry(dept).or_default().push(row);
+    }
+
+    // Depth-first layout: a department row, then its employees. Physical
+    // ids are positions in `rows`, as `RowRecord::set_parent` expects.
+    let mut rows: Vec<RowRecord> = Vec::with_capacity(capped as usize + 16);
+    for (dept, members) in groups {
+        let group_id = rows.len() as u64;
+        let mut group = RowRecord::new(group_id);
+        group
+            .set("name", dept)
+            .set("email", format!("{} employees", members.len()));
+        rows.push(group);
+        for emp in members {
+            let mut record = build_row(emp, &columns);
+            record.id = rows.len() as u64;
+            record.set_parent(Some(group_id));
+            rows.push(record);
+        }
+    }
+
+    GridModelBuilder::new(columns, Box::new(VecDataSource::new(rows)))
+        .row_height(40.0)
+        .header_height(60.0)
+        .tree_data(true)
+        .tree_column("name")
+        .default_expanded_depth(ExpandDepth::None)
+        .build()
+}
+
+/// Row cap for [`build_grouped_model`] (eager `Vec`, like
+/// [`VEC_DEMO_MAX_ROWS`] but smaller: the tree index is rebuilt on every
+/// move).
+pub const GROUPED_DEMO_MAX_ROWS: u64 = 20_000;
 
 /// Row cap for [`build_vec_model`] — see its doc comment.
 pub const VEC_DEMO_MAX_ROWS: u64 = 200_000;

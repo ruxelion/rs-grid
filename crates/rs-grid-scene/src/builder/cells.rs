@@ -25,6 +25,7 @@ use crate::{
 /// Shared by the scrollable-column and pinned-column render
 /// loops to avoid duplicating logic.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(super) fn emit_cell(
     frame: &mut SceneFrame,
     col: &ColumnDef,
@@ -43,6 +44,53 @@ pub(super) fn emit_cell(
     flash: Option<&FlashHint>,
     class_resolver: Option<&ClassResolver>,
     invalid_borders: &mut Vec<(f64, f64, f64, f64)>,
+) {
+    emit_cell_clipped(
+        frame,
+        col,
+        model,
+        ri,
+        ci,
+        cx,
+        ry,
+        mid_y,
+        row_height,
+        cell_status,
+        sel,
+        search_set,
+        search_current,
+        t,
+        flash,
+        class_resolver,
+        invalid_borders,
+        model.data_top(),
+    );
+}
+
+/// [`emit_cell`] with the top of the content clip given explicitly
+/// (`top >= data_top`): a row sliding out from under its parent after an
+/// expand is clipped to below that parent (see
+/// `SceneBuilder::row_reveal_under`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_cell_clipped(
+    frame: &mut SceneFrame,
+    col: &ColumnDef,
+    model: &GridModel,
+    ri: u64,
+    ci: usize,
+    cx: f64,
+    ry: f64,
+    mid_y: f64,
+    row_height: f64,
+    cell_status: CellStatus,
+    sel: &SelectionState,
+    search_set: &HashSet<(u64, usize)>,
+    search_current: Option<(u64, usize)>,
+    t: &Theme,
+    flash: Option<&FlashHint>,
+    class_resolver: Option<&ClassResolver>,
+    invalid_borders: &mut Vec<(f64, f64, f64, f64)>,
+    top: f64,
 ) {
     // Selection fill (no border — outer border drawn separately)
     if sel.is_selected(ri, ci) {
@@ -201,7 +249,7 @@ pub(super) fn emit_cell(
     // paints its text/image past the header/gutter's opaque overlay,
     // which becomes visible whenever that overlay has any
     // transparency or transiently disagrees with these bounds.
-    let hh = model.data_top();
+    let hh = top;
     let rnw = model.effective_row_number_width();
     let clip_x = cx.max(rnw);
     let clip_w = (cx + col.width - clip_x).max(0.0);
@@ -212,13 +260,22 @@ pub(super) fn emit_cell(
     // Tree column: indentation plus a chevron slot in front of the content
     // (see `emit_tree_prefix`). `content_x`/`content_w` are the cell box
     // the content is laid out in — the whole cell everywhere else.
+    // A `row_drag` column starts with the drag handle (see
+    // `row_drag::emit_row_drag_handle`), before the tree prefix.
+    let (content_x, content_w) = if col.row_drag {
+        super::row_drag::emit_row_drag_handle(
+            frame, model, ri, cx, ry, col.width, row_height, clip, t,
+        )
+    } else {
+        (cx, col.width)
+    };
     let (content_x, content_w) =
         if model.tree.is_active() && model.tree_column_index() == Some(ci) {
             emit_tree_prefix(
-                frame, model, ri, cx, ry, col.width, row_height, clip, t,
+                frame, model, ri, content_x, ry, content_w, row_height, clip, t,
             )
         } else {
-            (cx, col.width)
+            (content_x, content_w)
         };
 
     // Cell text, image, or skeleton
@@ -399,43 +456,33 @@ fn emit_tree_prefix(
     clip: [f64; 4],
     t: &Theme,
 ) -> (f64, f64) {
-    use crate::{frame::TreeToggleZone, primitives::PolygonPrimitive};
+    use crate::frame::TreeToggleZone;
 
     let Some(info) = model.tree_row_info(ri) else {
         return (cx, col_width);
     };
     let slot_x = cx + t.cell_padding + info.depth as f64 * t.tree_indent;
-    let offset = (info.depth as f64 + 1.0) * t.tree_indent;
+    // Indentation + chevron slot, then a gap before the text so the button
+    // never touches it (half a cell padding).
+    let offset =
+        (info.depth as f64 + 1.0) * t.tree_indent + t.cell_padding * 0.5;
     if info.has_children {
         // `PolygonPrimitive` has no clip of its own: skip the glyph when
         // its slot is (even partly) scrolled under the gutter or outside
         // the cell, rather than let it bleed — same rule as the
         // checkbox's check mark.
         let slot_right = slot_x + t.tree_indent;
-        if slot_x >= clip[0] && slot_right <= clip[0] + clip[2] {
-            let s = t.tree_chevron_size;
-            let mx = slot_x + t.tree_indent / 2.0;
-            let my = ry + row_height / 2.0;
-            let points = if info.expanded {
-                // ▾
-                vec![
-                    [mx - s / 2.0, my - s * 0.3],
-                    [mx + s / 2.0, my - s * 0.3],
-                    [mx, my + s * 0.4],
-                ]
-            } else {
-                // ▸
-                vec![
-                    [mx - s * 0.3, my - s / 2.0],
-                    [mx + s * 0.4, my],
-                    [mx - s * 0.3, my + s / 2.0],
-                ]
-            };
-            frame.push(ScenePrimitive::Polygon(PolygonPrimitive {
-                points,
-                fill: t.tree_chevron_color,
-                corner_radius: s * 0.15,
-            }));
+        if slot_x >= clip[0]
+            && slot_right <= clip[0] + clip[2]
+            && ry >= clip[1] - 0.5
+        {
+            push_tree_chevron(
+                frame,
+                slot_x + t.tree_indent / 2.0,
+                ry + row_height / 2.0,
+                info.expanded,
+                t,
+            );
         }
         // The click target is the whole slot (not just the glyph),
         // clipped to the visible part of the cell.
@@ -455,6 +502,78 @@ fn emit_tree_prefix(
         }
     }
     (cx + offset, (col_width - offset).max(0.0))
+}
+
+/// Draw the tree chevron centered on `(mx, my)`: an open "›" (collapsed) or
+/// "⌄" (expanded) stroke in the same line-icon style as the header's filter
+/// glyph — strokes as thick as the glyph's bars (`filter_glyph_bars`) with
+/// round ends, sized from `header_filter_icon_size`, colored with
+/// `Theme::tree_chevron_color` (defaults to `header_filter_icon`).
+///
+/// The chevron is one concave "V" polygon with rounded corners.
+pub(super) fn push_tree_chevron(
+    frame: &mut SceneFrame,
+    mx: f64,
+    my: f64,
+    expanded: bool,
+    t: &Theme,
+) {
+    use crate::primitives::PolygonPrimitive;
+
+    // Sized from the header's filter glyph so the two read as one icon
+    // family: the stroke is exactly one filter bar thick (`bar_h`, whole
+    // pixels, round ends) and the long side is about three quarters of the
+    // glyph's width. The center is snapped to whole pixels so collapsed and
+    // expanded chevrons rasterize identically.
+    let (bar_h, _, _) = super::filter_glyph_bars(t.header_filter_icon_size);
+    let s = (t.header_filter_icon_size * 0.75).round().max(4.0);
+    let (mx, my) = (mx.round(), my.round());
+    let r = bar_h / 2.0;
+    // Half the chevron's long side; the arms run at 45°, so the depth
+    // (open ends to tip) equals `half`.
+    let half = s / 2.0;
+    let depth = half;
+    // One "V" outline in (along, across) coordinates (`along` runs between
+    // the open ends, `across` from the open side to the tip). Each arm is
+    // `bar_h` thick; its open end is perpendicular to the arm and, being
+    // exactly `bar_h` long, the corner radius turns it into a round cap.
+    // A single polygon (rather than two arms) so the tip has no seam and
+    // a translucent color is not drawn twice where the arms overlap.
+    let len = (half * half + depth * depth).sqrt();
+    let (dx, dy) = (half / len, depth / len); // left arm, ends -> tip
+    let (nx, ny) = (-dy * r, dx * r); // toward the outer (tip) side
+    let end = (-half, -depth / 2.0);
+    let lo = (end.0 + nx, end.1 + ny);
+    let li = (end.0 - nx, end.1 - ny);
+    let tip_on = |p: (f64, f64)| (0.0, p.1 + dy / dx * (0.0 - p.0));
+    let to = tip_on(lo);
+    let ti = tip_on(li);
+    let mirror = |p: (f64, f64)| (-p.0, p.1);
+    let outline = [lo, to, mirror(lo), mirror(li), ti, li];
+    // Center the glyph across its own extent.
+    let (min_a, max_a) =
+        outline.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| {
+            (lo.min(p.1), hi.max(p.1))
+        });
+    let shift = (min_a + max_a) / 2.0;
+    let points = outline
+        .iter()
+        .map(|&(along, across)| {
+            let across = across - shift;
+            if expanded {
+                // ⌄ — open side up, tip down.
+                [mx + along, my + across]
+            } else {
+                // › — open side left, tip right.
+                [mx + across, my + along]
+            }
+        })
+        .collect();
+    frame.push(ScenePrimitive::Polygon(PolygonPrimitive {
+        points,
+        fill: t.tree_chevron_color,
+        corner_radius: r,
+    }));
 }
 
 /// Emit an image + text pair for `CellFormat::ImageText`.
@@ -2670,7 +2789,7 @@ mod tests {
             })
             .expect("text");
         // Depth 0: one chevron slot before the usual padding.
-        assert_eq!(text, 100.0 + t.tree_indent + t.cell_padding);
+        assert_eq!(text, 100.0 + t.tree_indent + t.cell_padding * 1.5);
     }
 
     #[test]
@@ -2694,7 +2813,7 @@ mod tests {
             })
             .expect("text");
         // Depth 1: one level of indentation + the (empty) chevron slot.
-        assert_eq!(text_x, 100.0 + 2.0 * t.tree_indent + t.cell_padding);
+        assert_eq!(text_x, 100.0 + 2.0 * t.tree_indent + t.cell_padding * 1.5);
     }
 
     #[test]

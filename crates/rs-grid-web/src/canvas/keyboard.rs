@@ -24,6 +24,11 @@ impl GridCanvas {
             if gc.0.edit_input.borrow().is_some() {
                 return;
             }
+            // Escape during a row drag cancels it (nothing moves).
+            if evt.key() == "Escape" && gc.cancel_row_drag() {
+                evt.prevent_default();
+                return;
+            }
             let key = evt.key();
             let shift = evt.shift_key();
             // Tree column: Arrow Right expands, Arrow Left collapses or

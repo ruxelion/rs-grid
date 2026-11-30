@@ -40,6 +40,8 @@ pub mod row;
 /// Tri-state (checked/unchecked/indeterminate) for the row-selection
 /// checkbox column.
 pub mod row_check;
+/// Moving rows by drag and drop: drop targets and the managed row order.
+pub mod row_move;
 /// Scrollbar geometry and drag state.
 pub mod scrollbar;
 /// Active search state and local text search logic.

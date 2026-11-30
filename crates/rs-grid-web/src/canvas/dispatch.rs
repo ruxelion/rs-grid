@@ -185,9 +185,36 @@ impl GridCanvas {
         // several routes (footer click, `SetPage`/`SetPageSize`, a filter
         // shrinking the row set, arrow-key navigation past a page edge),
         // so compare before/after instead of classifying commands.
+        let is_row_drag_step = matches!(
+            cmd,
+            GridCommand::PreviewRowMove { .. } | GridCommand::CancelRowMove
+        );
+        // Commands that reorder or reveal / hide rows: the affected rows
+        // slide into place instead of jumping (see `start_row_slide`).
+        let rows_before = matches!(
+            cmd,
+            GridCommand::ToggleRowExpanded(_)
+                | GridCommand::SetRowExpanded { .. }
+                | GridCommand::ExpandAll
+                | GridCommand::CollapseAll
+                | GridCommand::MoveRow { .. }
+                | GridCommand::PreviewRowMove { .. }
+                | GridCommand::CancelRowMove
+                | GridCommand::Undo
+                | GridCommand::Redo
+        )
+        .then(|| self.visible_row_snapshot());
         let page_before = self.page_snapshot();
+        let order_before = self.0.state.borrow().model.row_order_version();
         let out = self.0.state.borrow_mut().apply(cmd);
         let page_after = self.page_snapshot();
+        if let Some(before) = rows_before {
+            self.start_row_slide(before);
+        }
+        // Live drag steps and cancels do not count as a reorder: only the
+        // commit (or a plain move / undo / redo) tells the host to persist.
+        let rows_reordered = !is_row_drag_step
+            && self.0.state.borrow().model.row_order_version() != order_before;
         if let CommandOutput::SortWarning { row_count, limit } = &out {
             web_sys::console::warn_1(&JsValue::from_str(&format!(
                 "rs-grid: sort skipped — {row_count} rows exceeds \
@@ -249,6 +276,12 @@ impl GridCanvas {
         }
         if is_checked_rows_change {
             let cb = self.0.on_checked_rows_changed.borrow().clone();
+            if let Some(cb) = cb {
+                cb();
+            }
+        }
+        if rows_reordered {
+            let cb = self.0.on_rows_reordered.borrow().clone();
             if let Some(cb) = cb {
                 cb();
             }
@@ -356,6 +389,19 @@ impl GridCanvas {
     /// safe (see [`GridCanvas::set_on_change`] for the mechanism).
     pub fn set_on_row_expansion_changed(&self, cb: impl Fn() + 'static) {
         *self.0.on_row_expansion_changed.borrow_mut() = Some(Rc::new(cb));
+    }
+
+    /// Register a callback fired whenever rows were moved: a row-drag
+    /// drop (`MoveRow`), or an `Undo` / `Redo` of one. Read
+    /// [`GridCanvas::row_order`] (and, in tree mode,
+    /// [`GridCanvas::row_parent`]) to persist the new arrangement.
+    ///
+    /// # Re-entrancy
+    ///
+    /// Dispatching another `GridCommand` from inside this callback is
+    /// safe (see [`GridCanvas::set_on_change`] for the mechanism).
+    pub fn set_on_rows_reordered(&self, cb: impl Fn() + 'static) {
+        *self.0.on_rows_reordered.borrow_mut() = Some(Rc::new(cb));
     }
 
     /// Register a callback fired after every command that changes the

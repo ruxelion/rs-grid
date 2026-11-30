@@ -15,8 +15,8 @@ use std::{
 };
 
 use example_common::{
-    build_columns, build_model, build_row, build_vec_model,
-    class_map::resolve_classes, fmt_cols, fmt_rows,
+    build_columns, build_grouped_model, build_model, build_row,
+    build_vec_model, class_map::resolve_classes, fmt_cols, fmt_rows,
 };
 use leptos::prelude::*;
 use rs_grid_core::{
@@ -66,7 +66,8 @@ const TREE_ITEMS: u64 = 4;
 /// `tree_indent` 16px).
 fn build_tree_model() -> GridModel {
     let columns = vec![
-        ColumnDef::new("name", "Name", 260.0),
+        // Row drag handle (move rows, reparent by dropping inside).
+        ColumnDef::new("name", "Name", 260.0).with_row_drag(),
         ColumnDef::new("kind", "Kind", 140.0),
         ColumnDef::new("qty", "Quantity", 120.0),
     ];
@@ -251,9 +252,15 @@ fn App() -> impl IntoView {
     // e2e-only: number of visible rows, refreshed on every tree command
     // (`on_row_expansion_changed`). Empty outside the tree data source.
     let tree_state = RwSignal::new(String::new());
+    // e2e-only: names of the visible rows in display order ("|"-joined),
+    // refreshed on every tree command and every row move.
+    let tree_rows = RwSignal::new(String::new());
     // e2e-only, manual QA: which DataSource backs the grid — see the
     // "data-source-select" control and DataSourceKind below.
     let data_source = RwSignal::new(DataSourceKind::Fn);
+    // Manual QA: "Group by department" button — rebuilds the grid as a
+    // tree of departments (see `example_common::build_grouped_model`).
+    let group_by_dept = RwSignal::new(false);
     // e2e-only: bumped once per model rebuild so a stale
     // simulate_page_cache_stream timer chain from a previous rebuild can
     // tell it's been superseded and stop — see that function's doc
@@ -304,6 +311,13 @@ fn App() -> impl IntoView {
                 style="position:absolute;width:1px;height:1px;overflow:hidden"
             >
                 {move || tree_state.get()}
+            </span>
+            // e2e-only: visible row names in display order (tree mode).
+            <span
+                data-testid="tree-rows"
+                style="position:absolute;width:1px;height:1px;overflow:hidden"
+            >
+                {move || tree_rows.get()}
             </span>
             <div class="fixture-header">
                 <h1 class="fixture-title">"rs-grid basic example"</h1>
@@ -416,10 +430,33 @@ fn App() -> impl IntoView {
                         <option value="pagecache">
                             "Data source: PageCache (simulated streaming)"
                         </option>
-                        <option value="tree">
+                        // Not listed in the demo UI (the "Group by
+                        // department" button is the tree demo); kept,
+                        // hidden, as the fixed 3-level dataset that
+                        // `tree.spec.ts` selects by value.
+                        <option value="tree" hidden=true>
                             "Data source: Tree (3 levels)"
                         </option>
                     </select>
+                    // Manual QA / demo: groups the employees by department
+                    // (tree mode, one parent row per department). Ignores
+                    // the data-source select; the row-count select still
+                    // applies (capped, see `GROUPED_DEMO_MAX_ROWS`).
+                    <button
+                        data-testid="group-by-dept-toggle"
+                        style="white-space:nowrap; align-self:center;"
+                        on:click=move |_| {
+                            group_by_dept.update(|g| *g = !*g);
+                        }
+                    >
+                        {move || {
+                            if group_by_dept.get() {
+                                "Group by department: on"
+                            } else {
+                                "Group by department: off"
+                            }
+                        }}
+                    </button>
                 </div>
                 // e2e-only: toggles the row-selection checkbox column live.
                 // `position: absolute` (see fixture.css) takes it out of
@@ -527,13 +564,14 @@ fn App() -> impl IntoView {
                     stream_generation.set(my_gen);
 
                     let kind = data_source.get();
+                    let grouped = group_by_dept.get();
                     // Only Fn/Vec build the demo columns internally
                     // (build_model/build_vec_model each call
                     // build_columns themselves); PageCache needs its own
                     // handle to the column set to synthesize streamed
                     // rows later, so it's built once here and reused.
                     let page_cache_setup = match kind {
-                        DataSourceKind::PageCache => {
+                        DataSourceKind::PageCache if !grouped => {
                             let columns = build_columns(col_count.get());
                             let cache =
                                 PageCacheDataSource::new(PAGE_SIZE, PAGE_SIZE);
@@ -541,9 +579,13 @@ fn App() -> impl IntoView {
                         }
                         DataSourceKind::Vec
                         | DataSourceKind::Fn
-                        | DataSourceKind::Tree => None,
+                        | DataSourceKind::Tree
+                        | DataSourceKind::PageCache => None,
                     };
-                    let mut model = match kind {
+                    let mut model = if grouped {
+                        build_grouped_model(row_count.get(), col_count.get())
+                    } else {
+                        match kind {
                         DataSourceKind::Vec => {
                             build_vec_model(row_count.get(), col_count.get())
                         }
@@ -563,6 +605,7 @@ fn App() -> impl IntoView {
                             m.mode = DataSourceMode::ServerSide;
                             m
                         }
+                        }
                     };
                     // e2e-only: row 10's "name" is required() but seeded
                     // empty, simulating data loaded already-invalid from
@@ -572,12 +615,13 @@ fn App() -> impl IntoView {
                     // values, so neither can produce this state). Row 0
                     // is left untouched — other specs (editing.spec.ts,
                     // this file's own edit-flow tests) dblclick it.
-                    if kind != DataSourceKind::Tree {
+                    if kind != DataSourceKind::Tree && !grouped {
                         model.set_cell(10, "name", String::new());
                     }
-                    let is_tree = kind == DataSourceKind::Tree;
+                    let is_tree = kind == DataSourceKind::Tree || grouped;
                     if !is_tree {
                         tree_state.set(String::new());
+                        tree_rows.set(String::new());
                     }
 
                     let on_mount = {
@@ -618,13 +662,20 @@ fn App() -> impl IntoView {
                                 let report = {
                                     let gc = gc.clone();
                                     move || {
-                                        tree_state.set(
-                                            gc.visible_row_count().to_string(),
-                                        );
+                                        let n = gc.visible_row_count();
+                                        tree_state.set(n.to_string());
+                                        let names: Vec<String> = (0..n)
+                                            .map(|r| {
+                                                gc.cell_at_logical(r, "name")
+                                                    .unwrap_or_default()
+                                            })
+                                            .collect();
+                                        tree_rows.set(names.join("|"));
                                     }
                                 };
                                 report();
-                                gc.set_on_row_expansion_changed(report);
+                                gc.set_on_row_expansion_changed(report.clone());
+                                gc.set_on_rows_reordered(report);
                             }
                             if let Some((columns, cache)) = page_cache_setup {
                                 simulate_page_cache_stream(

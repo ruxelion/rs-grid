@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use crate::{
     filter::FilterCondition,
     pagination::FooterLabels,
+    row_move::RowDropTarget,
     selection::{CellCoord, CopyError},
     sort::SortDir,
     validation::InvalidEditMode,
@@ -34,6 +35,7 @@ use crate::{
 /// | **Meta** | `SetHoveredRow`, `SetHeaderHeight`, `SetFilterRowHeight`, `SetShowFilterRow`, `SetRowHeight`, `SetRowNumberWidth`, `NotifyPageLoaded`, `SetTotalRowCount` |
 /// | **Footer & pagination** | `SetShowFooter`, `SetFooterHeight`, `SetFooterLabels`, `SetPaginationEnabled`, `SetPage`, `SetPageSize`, `SetPageSizeOptions` |
 /// | **Tree** | `SetTreeData`, `ToggleRowExpanded`, `SetRowExpanded`, `ExpandAll`, `CollapseAll` |
+/// | **Row drag** | `MoveRow`, `PreviewRowMove`, `CommitRowMove`, `CancelRowMove` |
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum GridCommand {
@@ -394,6 +396,35 @@ pub enum GridCommand {
     ExpandAll,
     /// Collapse every row, leaving only the roots visible (tree mode).
     CollapseAll,
+    /// Move a row (row drag, see [`crate::row_move`]). `row` and the
+    /// target's row are **physical** indices. The grid keeps its own row
+    /// order (and, in tree mode, parent links), so any data source works.
+    /// No-op when moves are disabled (`GridModel::can_move_rows`: active
+    /// sort or filter, server-side, above the client-side limit) or the
+    /// drop is invalid / changes nothing. The selection follows its rows.
+    /// Undoable.
+    MoveRow {
+        /// Physical index of the row being moved.
+        row: u64,
+        /// Where it lands.
+        target: RowDropTarget,
+    },
+    /// Live step of a row drag: moves the row right away (so the rows and
+    /// the gutter numbers follow the pointer) without recording an undo
+    /// entry. The first preview remembers where the row came from.
+    /// Finish with `CommitRowMove` or `CancelRowMove`. Same rules as
+    /// `MoveRow` for what is accepted.
+    PreviewRowMove {
+        /// Physical index of the row being dragged.
+        row: u64,
+        /// Where it lands.
+        target: RowDropTarget,
+    },
+    /// End a row drag: keep the previewed position as one undoable move
+    /// (no-op if the row is back where it started).
+    CommitRowMove,
+    /// End a row drag: put the row back where it started.
+    CancelRowMove,
 }
 
 /// Value returned by [`crate::state::GridState::apply`]

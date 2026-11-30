@@ -1,10 +1,12 @@
 mod cells;
 mod checkbox;
 mod footer;
+mod row_drag;
 mod scrollbars;
 
 use std::{collections::HashSet, rc::Rc};
 
+pub use row_drag::RowDragHint;
 use rs_grid_core::{
     row_check::CheckboxTriState, sort::SortDir, state::GridState,
 };
@@ -30,7 +32,7 @@ use crate::{
 /// Bar height and pitch are whole pixels and every width is an *even*
 /// whole number, so bars centered on an integer x land on pixel
 /// boundaries and render crisp at DPR 1.
-fn filter_glyph_bars(gw: f64) -> (f64, f64, [f64; 3]) {
+pub(super) fn filter_glyph_bars(gw: f64) -> (f64, f64, [f64; 3]) {
     let bar_h = (gw / 8.0).round().max(1.0);
     let pitch = (gw * 0.37).round().max(bar_h + 1.0);
     let even = |ratio: f64| (2.0 * (gw * ratio / 2.0).round()).max(2.0);
@@ -99,6 +101,30 @@ fn push_boundary_lines(
         color,
         width,
     }));
+}
+
+// ── hover fade ───────────────────────────────────────────────────────────────
+
+/// An icon button whose hover background can fade in / out — key of
+/// [`SceneBuilder::hover_fade`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HoverKey {
+    /// The "⋮" menu button of a column header.
+    Menu(usize),
+    /// The funnel button of a column's floating filter row cell.
+    FilterIcon(usize),
+    /// The tree chevron of a row (physical row index).
+    Tree(u64),
+}
+
+/// `c` with its alpha scaled by `a` (`0.0..=1.0`).
+fn fade_color(c: Color, a: f64) -> Color {
+    Color::rgba(
+        c.r,
+        c.g,
+        c.b,
+        (c.a as f64 * a.clamp(0.0, 1.0)).round() as u8,
+    )
 }
 
 // ── column drag hint ─────────────────────────────────────────────────────────
@@ -184,6 +210,30 @@ pub struct SceneBuilder {
     /// Footer control currently under the pointer, drawn with the
     /// hover fill. Set by the host on pointer move; `None` otherwise.
     pub hovered_footer: Option<FooterAction>,
+    /// In-progress row drag, set by the host while the pointer is down on
+    /// a row-drag handle; draws the drag preview. `None` otherwise.
+    pub row_drag: Option<RowDragHint>,
+    /// Rows revealed by an expand (physical row → the physical ancestor
+    /// they slide out from under), set by the host for the duration of
+    /// the slide. Such a row is clipped to below that ancestor, so the
+    /// children never paint over the expanded row.
+    pub row_reveal_under: std::collections::HashMap<u64, u64>,
+    /// Tree chevron under the pointer (physical row), drawn as a hovered
+    /// icon button — same hover background as the header's menu / filter
+    /// icons. Set by the host on pointer move; `None` otherwise.
+    pub hovered_tree_toggle: Option<u64>,
+    /// Per-row vertical offsets (physical row → logical px added to its
+    /// laid-out y), set by the host while rows slide into place after a
+    /// row-drag move — the row counterpart of the column-drag
+    /// `animated_offsets`. Empty = every row at its slot. The gutter
+    /// numbers stay on their slots.
+    pub row_y_offsets: std::collections::HashMap<u64, f64>,
+    /// Hover-background opacity (`0.0..=1.0`) of the icon buttons that are
+    /// fading in or out, set by the host each frame. When empty, a button
+    /// is simply drawn hovered (opacity 1) or not, as the `hovered_*`
+    /// arguments / fields say; when non-empty it is authoritative, so a
+    /// button that is no longer hovered can fade out.
+    pub hover_fade: std::collections::HashMap<HoverKey, f64>,
 }
 
 impl Default for SceneBuilder {
@@ -194,6 +244,11 @@ impl Default for SceneBuilder {
             class_resolver: None,
             text_measurer: None,
             hovered_footer: None,
+            row_drag: None,
+            row_reveal_under: Default::default(),
+            hovered_tree_toggle: None,
+            row_y_offsets: Default::default(),
+            hover_fade: Default::default(),
         }
     }
 }
@@ -207,6 +262,11 @@ impl SceneBuilder {
             class_resolver: None,
             text_measurer: None,
             hovered_footer: None,
+            row_drag: None,
+            row_reveal_under: Default::default(),
+            hovered_tree_toggle: None,
+            row_y_offsets: Default::default(),
+            hover_fade: Default::default(),
         }
     }
 
@@ -218,6 +278,11 @@ impl SceneBuilder {
             class_resolver: None,
             text_measurer: None,
             hovered_footer: None,
+            row_drag: None,
+            row_reveal_under: Default::default(),
+            hovered_tree_toggle: None,
+            row_y_offsets: Default::default(),
+            hover_fade: Default::default(),
         }
     }
 
@@ -349,8 +414,47 @@ impl SceneBuilder {
         // ry of row_start in viewport coords:
         let ry_base = (data_top - sy).max(0.0) - frac;
 
+        // Hover opacity of an icon button: from the host's fade map when it
+        // sends one, else simply hovered (1) or not (0).
+        let hover_alpha = |key: HoverKey, hovered: bool| -> f64 {
+            if self.hover_fade.is_empty() {
+                if hovered { 1.0 } else { 0.0 }
+            } else {
+                self.hover_fade.get(&key).copied().unwrap_or(0.0)
+            }
+        };
+
         let row_vy =
             |ri: u64| -> f64 { ry_base + (ri as f64 - row_start as f64) * rh };
+        // Same, plus the sliding offset of a row that is animating into
+        // place after a row-drag move (see `row_y_offsets`).
+        let row_vy_anim = |ri: u64| -> f64 {
+            let base = row_vy(ri);
+            if self.row_y_offsets.is_empty() {
+                return base;
+            }
+            base + self
+                .row_y_offsets
+                .get(&model.logical_to_physical(ri))
+                .copied()
+                .unwrap_or(0.0)
+        };
+
+        // Top of the drawable band of a row: `data_top`, or — for a row
+        // sliding out from under its expanded ancestor — that ancestor's
+        // bottom edge.
+        let row_top_limit = |ri: u64| -> f64 {
+            if self.row_reveal_under.is_empty() {
+                return data_top;
+            }
+            let physical = model.logical_to_physical(ri);
+            self.row_reveal_under
+                .get(&physical)
+                .and_then(|&a| model.display_index_of(a))
+                .map_or(data_top, |ad| {
+                    (row_vy_anim(ad) + model.row_height).max(data_top)
+                })
+        };
 
         // During a drag, compute preview offsets: columns laid out
         // as-if the drop has already happened, so they render at
@@ -425,13 +529,21 @@ impl SceneBuilder {
 
         // ── data rows ────────────────────────────────────────────────────────
         for ri in row_start..row_end {
-            let ry = row_vy(ri);
+            let ry = row_vy_anim(ri);
 
             // Skip rows that are fully outside the clip zone (overscan may
             // produce rows above the header).
             if ry + model.row_height < data_top || ry > vp.height {
                 continue;
             }
+            // Clipped top (below an expanded ancestor while revealed).
+            let top = row_top_limit(ri);
+            let revealing = top > data_top;
+            if revealing && ry + model.row_height <= top {
+                continue;
+            }
+            let bg_y = if revealing { ry.max(top) } else { ry };
+            let bg_h = ry + model.row_height - bg_y;
 
             let mid_y = ry + model.row_height * 0.5 + t.font_size * 0.35;
 
@@ -439,9 +551,9 @@ impl SceneBuilder {
             if ri % 2 == 1 {
                 frame.push(ScenePrimitive::Rect(RectPrimitive {
                     x: 0.0,
-                    y: ry,
+                    y: bg_y,
                     width: vp.width,
-                    height: model.row_height,
+                    height: bg_h,
                     fill: t.row_alt_bg,
                     stroke: None,
                     stroke_width: 0.0,
@@ -454,9 +566,9 @@ impl SceneBuilder {
             if state.hovered_row == Some(ri) {
                 frame.push(ScenePrimitive::Rect(RectPrimitive {
                     x: 0.0,
-                    y: ry,
+                    y: bg_y,
                     width: vp.width,
-                    height: model.row_height,
+                    height: bg_h,
                     fill: t.row_hover_bg,
                     stroke: None,
                     stroke_width: 0.0,
@@ -470,9 +582,9 @@ impl SceneBuilder {
             if state.checked_rows.contains(&model.logical_to_physical(ri)) {
                 frame.push(ScenePrimitive::Rect(RectPrimitive {
                     x: 0.0,
-                    y: ry,
+                    y: bg_y,
                     width: vp.width,
-                    height: model.row_height,
+                    height: bg_h,
                     fill: t.checked_row_bg,
                     stroke: None,
                     stroke_width: 0.0,
@@ -501,7 +613,7 @@ impl SceneBuilder {
                     continue;
                 }
                 let status = model.cell_status(ri, &col.key);
-                cells::emit_cell(
+                cells::emit_cell_clipped(
                     &mut frame,
                     col,
                     model,
@@ -519,18 +631,21 @@ impl SceneBuilder {
                     flash,
                     self.class_resolver.as_deref(),
                     &mut invalid_borders,
+                    top,
                 );
             }
 
             // Horizontal grid line
-            frame.push(ScenePrimitive::Line(LinePrimitive {
-                x1: 0.0,
-                y1: ry + model.row_height - 0.5,
-                x2: vp.width,
-                y2: ry + model.row_height - 0.5,
-                color: t.grid_line,
-                width: t.grid_line_width,
-            }));
+            if !revealing || ry + model.row_height - 0.5 >= top {
+                frame.push(ScenePrimitive::Line(LinePrimitive {
+                    x1: 0.0,
+                    y1: ry + model.row_height - 0.5,
+                    x2: vp.width,
+                    y2: ry + model.row_height - 0.5,
+                    color: t.grid_line,
+                    width: t.grid_line_width,
+                }));
+            }
         }
 
         // Vertical column separators (data rows only), drawn once per
@@ -573,8 +688,12 @@ impl SceneBuilder {
             let ccx = rnw + pinned_width - sx;
             if ccx + ccw > rnw && ccx < vp.width {
                 for ri in row_start..row_end {
-                    let ry = row_vy(ri);
+                    let ry = row_vy_anim(ri);
                     if ry + model.row_height < data_top || ry > vp.height {
+                        continue;
+                    }
+                    let top = row_top_limit(ri);
+                    if top > data_top && ry < top - 0.5 {
                         continue;
                     }
                     let clip_y = ry.max(data_top);
@@ -613,7 +732,7 @@ impl SceneBuilder {
             }));
 
             for ri in row_start..row_end {
-                let ry = row_vy(ri);
+                let ry = row_vy_anim(ri);
                 if ry + model.row_height < data_top || ry > vp.height {
                     continue;
                 }
@@ -621,7 +740,11 @@ impl SceneBuilder {
                 // header — mirrors the row-number gutter's own clamp
                 // further down ("Clamp everything to below the
                 // sticky header").
-                let clip_y = ry.max(data_top);
+                let top = row_top_limit(ri);
+                if top > data_top && ry + model.row_height <= top {
+                    continue;
+                }
+                let clip_y = ry.max(top);
                 let clip_h = (ry + model.row_height - clip_y).max(0.0);
                 let mid_y = ry + model.row_height * 0.5 + t.font_size * 0.35;
 
@@ -656,7 +779,7 @@ impl SceneBuilder {
                     let col = &model.columns[ci];
                     let cx = col_vx(ci);
                     let status = model.cell_status(ri, &col.key);
-                    cells::emit_cell(
+                    cells::emit_cell_clipped(
                         &mut frame,
                         col,
                         model,
@@ -674,6 +797,7 @@ impl SceneBuilder {
                         flash,
                         self.class_resolver.as_deref(),
                         &mut invalid_borders,
+                        top,
                     );
                 }
             }
@@ -709,6 +833,63 @@ impl SceneBuilder {
             }));
         }
 
+        // ── hovered tree chevron ─────────────────────────────────────────────
+        // Icon-button hover look (same tokens as the header menu / filter
+        // icons): a rounded background square behind the chevron, then the
+        // chevron again on top of it. Only when the whole slot is visible.
+        // Several can be drawn at once while one fades out and another in.
+        let mut tree_hover: Vec<(u64, f64)> = self
+            .hover_fade
+            .iter()
+            .filter_map(|(k, &a)| match k {
+                HoverKey::Tree(p) => Some((*p, a)),
+                _ => None,
+            })
+            .collect();
+        if self.hover_fade.is_empty()
+            && let Some(h) = self.hovered_tree_toggle
+        {
+            tree_hover.push((h, 1.0));
+        }
+        for (hovered, hover_a) in tree_hover {
+            let Some(zone) = frame
+                .tree_zones
+                .iter()
+                .find(|z| z.physical == hovered)
+                .copied()
+            else {
+                continue;
+            };
+            if (zone.width - t.tree_indent).abs() >= 0.5
+                || zone.height < t.tree_indent
+                || hover_a <= 0.0
+            {
+                continue;
+            }
+            // Same button size as the header's menu / filter icons.
+            let side = t.header_menu_icon_btn_h.min(zone.height);
+            let mx = zone.x + zone.width / 2.0;
+            let my = zone.y + zone.height / 2.0;
+            frame.push(ScenePrimitive::Rect(RectPrimitive {
+                x: mx - side / 2.0,
+                y: my - side / 2.0,
+                width: side,
+                height: side,
+                fill: fade_color(t.header_menu_icon_hover_bg, hover_a),
+                stroke: None,
+                stroke_width: 0.0,
+                corner_radius: t.header_menu_icon_radius,
+                clip: None,
+            }));
+            cells::push_tree_chevron(
+                &mut frame,
+                mx,
+                my,
+                model.tree.is_expanded(hovered),
+                t,
+            );
+        }
+
         // ── invalid-cell borders ─────────────────────────────────────────────
         // Pushed here — after grid lines, column separators, and the
         // pinned-column overlay, but *before* the header/gutter — so
@@ -734,9 +915,9 @@ impl SceneBuilder {
         // Same placement rationale as the invalid-cell borders above.
         if let Some((tl, br)) = sel.range() {
             let x1 = col_vx(tl.col);
-            let y1 = row_vy(tl.row);
+            let y1 = row_vy_anim(tl.row);
             let x2 = col_vx(br.col) + model.columns[br.col].width;
-            let y2 = row_vy(br.row) + model.row_height;
+            let y2 = row_vy_anim(br.row) + model.row_height;
 
             // During a flash the border fades from the flash colour
             // (alpha_factor == 1.0) back to the normal selection border
@@ -848,14 +1029,21 @@ impl SceneBuilder {
                             let btn_ty = (hh - btn_h) / 2.0;
 
                             // Hover background.
-                            if hovered_menu_col == Some(ci) {
+                            let menu_a = hover_alpha(
+                                HoverKey::Menu(ci),
+                                hovered_menu_col == Some(ci),
+                            );
+                            if menu_a > 0.0 {
                                 frame.push(ScenePrimitive::Rect(
                                     RectPrimitive {
                                         x: btn_lx,
                                         y: btn_ty,
                                         width: btn_w,
                                         height: btn_h,
-                                        fill: t.header_menu_icon_hover_bg,
+                                        fill: fade_color(
+                                            t.header_menu_icon_hover_bg,
+                                            menu_a,
+                                        ),
                                         stroke: None,
                                         stroke_width: 0.0,
                                         corner_radius: t
@@ -1079,7 +1267,11 @@ impl SceneBuilder {
                         // reused rather than adding new theme fields:
                         // visually this is meant to read as "the same
                         // kind of icon button", not a distinct style).
-                        if hovered_filter_row_icon_col == Some(ci) {
+                        let filter_a = hover_alpha(
+                            HoverKey::FilterIcon(ci),
+                            hovered_filter_row_icon_col == Some(ci),
+                        );
+                        if filter_a > 0.0 {
                             let btn_h = if t.header_menu_icon_btn_h > 0.0 {
                                 t.header_menu_icon_btn_h
                             } else {
@@ -1093,7 +1285,10 @@ impl SceneBuilder {
                                 y: btn_ty,
                                 width: icon_bw,
                                 height: btn_h,
-                                fill: t.header_menu_icon_hover_bg,
+                                fill: fade_color(
+                                    t.header_menu_icon_hover_bg,
+                                    filter_a,
+                                ),
                                 stroke: None,
                                 stroke_width: 0.0,
                                 corner_radius: t.header_menu_icon_radius,
@@ -1246,8 +1441,15 @@ impl SceneBuilder {
             }));
 
             for ri in row_start..row_end {
-                let ry = row_vy(ri);
-                if ry + model.row_height < data_top || ry > vp.height {
+                // The number (and selection wash) ride along with the row
+                // while it slides into place after a row move; the grid
+                // line stays on its slot.
+                let slot_y = row_vy(ri);
+                let ry = row_vy_anim(ri);
+                if (ry + model.row_height < data_top || ry > vp.height)
+                    && (slot_y + model.row_height < data_top
+                        || slot_y > vp.height)
+                {
                     continue;
                 }
 
@@ -1255,8 +1457,9 @@ impl SceneBuilder {
                     .range()
                     .is_some_and(|(tl, br)| ri >= tl.row && ri <= br.row);
 
-                // Clamp everything to below the sticky header.
-                let clip_y = ry.max(data_top);
+                // Clamp everything to below the sticky header (and below an
+                // expanded ancestor while the row is being revealed).
+                let clip_y = ry.max(row_top_limit(ri));
                 let clip_h = (ry + model.row_height - clip_y).max(0.0);
                 if clip_h == 0.0 {
                     continue;
@@ -1293,7 +1496,7 @@ impl SceneBuilder {
 
                 // Horizontal grid line inside gutter — only below the
                 // sticky header/filter-row band.
-                let line_y = ry + model.row_height - 0.5;
+                let line_y = slot_y + model.row_height - 0.5;
                 if line_y > data_top {
                     frame.push(ScenePrimitive::Line(LinePrimitive {
                         x1: 0.0,
@@ -1349,6 +1552,20 @@ impl SceneBuilder {
             self.hovered_footer,
         );
 
+        // ── row drag preview ───────────────────────────────────
+        if let Some(hint) = &self.row_drag {
+            row_drag::emit_row_drag_preview(
+                &mut frame,
+                state,
+                hint,
+                t,
+                &self.row_y_offsets,
+                &(0..model.columns.len())
+                    .map(|ci| (col_vx(ci), model.columns[ci].width))
+                    .collect::<Vec<_>>(),
+            );
+        }
+
         // ── column drag preview ────────────────────────────────
         if let Some(hint) = col_drag {
             let cols = &model.columns;
@@ -1356,16 +1573,16 @@ impl SceneBuilder {
                 let src_w = cols[hint.source_col].width;
                 let src_vx = col_vx(hint.source_col);
 
-                // 1. Dim the source column (header + all rows)
-                // — with preview offsets, src_vx is already the
-                //   target position, so the overlay shows where
-                //   the column will land.
+                // 1. Fade the source column (header + all rows), like a
+                // dragged row: a wash of `bg` at `1 - drag_source_opacity`
+                // — with preview offsets, src_vx is already the target
+                // position, so the faded column shows where it will land.
                 frame.push(ScenePrimitive::Rect(RectPrimitive {
                     x: src_vx,
                     y: 0.0,
                     width: src_w,
                     height: vp.height,
-                    fill: t.drag_overlay,
+                    fill: t.drag_source_wash(),
                     stroke: None,
                     stroke_width: 0.0,
                     corner_radius: 0.0,
@@ -2475,18 +2692,18 @@ mod tests {
         };
         let frame = b.build(&state, Some(&drag), None, None, None);
 
-        // Dim overlay on source column.
+        // Faded source column.
         let overlay_rects: Vec<_> = rect_primitives(&frame)
             .into_iter()
             .filter(|r| {
-                r.fill == t.drag_overlay
+                r.fill == t.drag_source_wash()
                     && r.y == 0.0
                     && (r.height - 600.0).abs() < 0.01
             })
             .collect();
         assert!(
             !overlay_rects.is_empty(),
-            "drag should show dim overlay on source column"
+            "drag should fade the source column"
         );
     }
 

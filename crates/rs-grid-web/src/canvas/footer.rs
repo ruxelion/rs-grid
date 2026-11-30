@@ -128,6 +128,16 @@ impl GridCanvas {
             .map(|z| (z.row, z.physical))
     }
 
+    /// Record the tree chevron under the pointer (physical row) and redraw
+    /// when it changed — drives the chevron's hover background.
+    pub(super) fn set_hovered_tree_toggle(&self, hovered: Option<u64>) {
+        if self.0.builder.borrow().hovered_tree_toggle == hovered {
+            return;
+        }
+        self.0.builder.borrow_mut().hovered_tree_toggle = hovered;
+        self.render();
+    }
+
     /// The enabled footer control under `(vx, vy)`, from the last frame.
     pub(super) fn hit_footer(&self, vx: f64, vy: f64) -> Option<FooterZone> {
         self.0

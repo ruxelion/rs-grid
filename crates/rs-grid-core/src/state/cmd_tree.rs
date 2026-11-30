@@ -4,9 +4,10 @@ use crate::{
     tree::{TreeKey, TreeState},
 };
 
-/// Selection and edit rows captured as physical indices before the tree's
-/// display list changes, so they can follow their rows afterwards.
-struct TrackedRows {
+/// Selection and edit rows captured as physical indices before the display
+/// list changes (tree expansion, row move), so they can follow their rows
+/// afterwards.
+pub(super) struct TrackedRows {
     anchor: Option<u64>,
     focus: Option<u64>,
     /// The selection spans every display row (a column selection): keep
@@ -124,7 +125,7 @@ impl GridState {
         CommandOutput::None
     }
 
-    fn track_rows(&self) -> TrackedRows {
+    pub(super) fn track_rows(&self) -> TrackedRows {
         let count = self.model.display_row_count();
         let physical = |row: u64| {
             (row < count).then(|| self.model.logical_to_physical(row))
@@ -147,18 +148,17 @@ impl GridState {
     /// Display index of `physical`, or of its nearest visible ancestor
     /// when it is hidden under a collapsed row.
     fn visible_row_for(&self, physical: u64) -> u64 {
-        let tree = &self.model.tree;
         let mut cur = Some(physical);
         while let Some(row) = cur {
-            if let Some(i) = tree.display_index(row) {
+            if let Some(i) = self.model.display_index_of(row) {
                 return i;
             }
-            cur = tree.parent(row);
+            cur = self.model.tree.parent(row);
         }
         0
     }
 
-    fn restore_rows(&mut self, tracked: TrackedRows) {
+    pub(super) fn restore_rows(&mut self, tracked: TrackedRows) {
         if tracked.full_column {
             let last = self.model.display_row_count().saturating_sub(1);
             if let Some(a) = self.selection.anchor.as_mut() {
@@ -182,7 +182,7 @@ impl GridState {
             }
         }
         if let Some(p) = tracked.edit {
-            match self.model.tree.display_index(p) {
+            match self.model.display_index_of(p) {
                 Some(row) => {
                     if let Some(e) = self.edit.as_mut() {
                         e.row = row;

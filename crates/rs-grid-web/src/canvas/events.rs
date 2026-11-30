@@ -161,6 +161,7 @@ impl GridCanvas {
                 gc.render();
             }
             gc.set_hovered_footer(None);
+            gc.set_hovered_tree_toggle(None);
         });
         let f: js_sys::Function =
             cb.as_ref().unchecked_ref::<js_sys::Function>().clone();
@@ -542,6 +543,21 @@ impl GridCanvas {
                 }
             }
 
+            // ── row-drag handle ───────────────────────────
+            //
+            // Starts a row move (see `row_drag.rs`). The pressed cell is
+            // selected first, so its normal selection border marks the row
+            // being dragged (selection follows the row as it moves).
+            if let Some(physical) = gc.hit_row_drag(x, y) {
+                evt.prevent_default();
+                let coord = gc.0.state.borrow().hit_test(x, y);
+                if let Some(coord) = coord {
+                    gc.dispatch(GridCommand::SelectCell(coord));
+                }
+                gc.start_row_drag(physical, x, y);
+                return;
+            }
+
             // ── tree chevron ──────────────────────────────
             //
             // Toggles the row instead of starting a selection drag. The
@@ -690,7 +706,15 @@ impl GridCanvas {
                     }
                     // Start/stop edge auto-scroll based on cursor proximity
                     // to the viewport edges.
-                    gc.update_cell_drag_scroll(x, y);
+                    gc.update_cell_drag_scroll(x, y, true);
+                }
+                Some(ActiveDrag::RowMove { row }) => {
+                    drop(drag);
+                    let (x, y) = gc.canvas_xy(&evt);
+                    gc.0.drag_last_pos.set((x, y));
+                    gc.update_row_drag(row, x, y);
+                    // Vertical edge auto-scroll only.
+                    gc.update_cell_drag_scroll(x, y, false);
                 }
                 Some(ActiveDrag::Row) => {
                     drop(drag);
@@ -815,6 +839,9 @@ impl GridCanvas {
                     gc.set_hovered_footer(
                         gc.hit_footer(x, y).map(|z| z.action),
                     );
+                    gc.set_hovered_tree_toggle(
+                        gc.hit_tree_toggle(x, y).map(|(_, physical)| physical),
+                    );
                 }
             }
         });
@@ -845,6 +872,11 @@ impl GridCanvas {
 
             let finished_drag = gc.0.drag.borrow_mut().take();
             match finished_drag {
+                Some(ActiveDrag::RowMove { row }) => {
+                    gc.finish_row_drag(row);
+                    let (x, y) = gc.canvas_xy(&evt);
+                    gc.refresh_hover_cursor(x, y);
+                }
                 Some(ActiveDrag::ColClick { col_idx, .. }) => {
                     let key =
                         gc.0.state

@@ -111,6 +111,8 @@ impl GridCanvas {
             } else {
                 self.set_cursor("default");
             }
+        } else if self.hit_row_drag(vx, vy).is_some() {
+            self.set_cursor("grab");
         } else if self.hit_header_menu_icon(vx, vy).is_some()
             || self.hit_tree_toggle(vx, vy).is_some()
             || self.hit_filter_row_icon(vx, vy).is_some()
