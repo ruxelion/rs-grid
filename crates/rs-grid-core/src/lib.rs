@@ -51,6 +51,8 @@ pub mod sort;
 /// Central mutable grid state combining model, viewport,
 /// and selection.
 pub mod state;
+/// Hierarchical rows: parent links flattened into the display order.
+pub mod tree;
 /// Undo/redo history stack for reversible grid mutations.
 pub(crate) mod undo;
 /// Declarative per-column validation rules and the

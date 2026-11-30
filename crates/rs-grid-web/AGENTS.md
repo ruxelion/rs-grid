@@ -735,6 +735,30 @@ stores the cell set; `compute_flash_hint` (`canvas/animation.rs`) clones it
 into `FlashHint` each frame, and `rs-grid-scene`'s `emit_cell` checks
 membership directly instead of reusing the selection highlight.
 
+## Tree data (hierarchical rows)
+
+The core owns the logic (see `rs-grid-core/AGENTS.md` → *Tree data*); this
+crate only routes input:
+
+- **Chevron click** (`events.rs` mousedown, after the cell-button zones):
+  `hit_tree_toggle` reads `SceneFrame::tree_zones` from the last frame; a hit
+  dispatches `SelectCell` (so the keyboard continues from that cell) then
+  `ToggleRowExpanded(physical)`, and starts no drag. The hover cursor is
+  `pointer` over a zone. A dblclick on a zone returns before `StartEdit`
+  (it is two toggles, not an edit request).
+- **Keyboard** (`keyboard.rs`): unmodified Arrow Right / Arrow Left / Enter
+  first ask `GridState::tree_key_command(TreeKey::…)`; when it returns a
+  command it is dispatched and the key is consumed, otherwise the key falls
+  through to its usual handling (Arrow Right on a leaf still moves right).
+- **API**: `set_tree_data`, `set_row_expanded`, `toggle_row_expanded`,
+  `expand_all`, `collapse_all`, `is_row_expanded`, `visible_row_count`, and
+  the `set_on_row_expansion_changed` callback. The framework wrappers need no
+  prop: tree mode is configured on the `GridModel`
+  (`GridModelBuilder::tree_data`) and the handle from `on_mount` exposes the
+  rest.
+- Theme: `--rs-grid-tree-indent`, `--rs-grid-tree-chevron-size`,
+  `--rs-grid-tree-chevron-color` (see *CSS theme*).
+
 ## Public callbacks
 
 Callbacks fired during `dispatch()` after `GridState::apply()` returns:
@@ -748,6 +772,7 @@ Callbacks fired during `dispatch()` after `GridState::apply()` returns:
 | `set_on_cell_button_click` | User clicked a `ColumnDef.cell_buttons[i]` |
 | `set_on_checked_rows_changed` | `ToggleRowChecked`, `ExtendRowChecked`, `ToggleAllFilteredChecked` (row-selection checkbox column) |
 | `set_on_sort_changed` | `ToggleSort` (header click), `SetSort`, `ClearSort` — read `sort_state()`. With `DataSourceMode::ServerSide` the indicator follows the click but rows are not reordered: the host re-queries its backend |
+| `set_on_row_expansion_changed` | Tree commands: `ToggleRowExpanded`, `SetRowExpanded`, `ExpandAll`, `CollapseAll`, `SetTreeData` — read `is_row_expanded()` / `visible_row_count()` |
 | `set_on_page_change` | The current page or the page size changed — `(zero_based_page, rows_per_page)`. Compares a before/after snapshot, so it covers footer clicks, `SetPage`/`SetPageSize`, arrow-key navigation past a page edge and a filter shrinking the row set |
 
 **Re-entrancy**: callbacks fire *after* the dispatch path has released its
@@ -782,7 +807,9 @@ has no fill, only a border/text color) and the shared geometry vars
 `--rs-grid-cell-btn-{radius,padding-y,padding-x,gap,margin-r}`. In the
 `light` theme these match DaisyUI's own semantic colors 1:1 (see
 `examples/example-common/src/class_map_data.rs`); `dark`/`dimmed` match
-DaisyUI's built-in `dark`/`dim` themes the same way.
+DaisyUI's built-in `dark`/`dim` themes the same way. Tree data adds
+`--rs-grid-tree-indent` (indent per level = chevron slot width),
+`--rs-grid-tree-chevron-size` and `--rs-grid-tree-chevron-color`.
 
 ### Inline editor overlay variables
 

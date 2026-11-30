@@ -11,6 +11,7 @@ use crate::{
     },
     row::RowRecord,
     sort::SortDir,
+    tree::{ExpandDepth, TreeRowInfo, TreeState},
     validation::InvalidEditMode,
 };
 
@@ -273,6 +274,11 @@ pub struct GridModel {
     pub page_size_options: Vec<u64>,
     /// Localized footer text templates (pushed by the host).
     pub footer_labels: FooterLabels,
+    /// Hierarchical rows ("tree data"): configuration and the cached
+    /// display list. Off by default. Rebuilt by [`Self::rebuild_tree`]
+    /// whenever the data, sort, filter or expansion state changes — go
+    /// through `GridCommand`s rather than mutating it directly.
+    pub tree: TreeState,
 }
 
 impl GridModel {
@@ -344,6 +350,7 @@ impl GridModel {
             page_size: DEFAULT_PAGE_SIZE,
             page_size_options: DEFAULT_PAGE_SIZE_OPTIONS.to_vec(),
             footer_labels: FooterLabels::default(),
+            tree: TreeState::default(),
         }
     }
 
@@ -503,6 +510,14 @@ impl GridModel {
     /// (e.g. the dataset was shrunk while a command was in flight), the
     /// index is returned unchanged rather than panicking.
     pub fn logical_to_physical(&self, logical: u64) -> u64 {
+        if self.tree.is_active() {
+            return self
+                .tree
+                .rows()
+                .get(logical as usize)
+                .copied()
+                .unwrap_or(logical);
+        }
         if self.is_filter_applied() {
             return self
                 .filtered_indices
@@ -522,7 +537,9 @@ impl GridModel {
 
     /// Number of rows currently visible (respects active filters).
     pub fn display_row_count(&self) -> u64 {
-        if self.is_filter_applied() {
+        if self.tree.is_active() {
+            self.tree.rows().len() as u64
+        } else if self.is_filter_applied() {
             self.filtered_indices.len() as u64
         } else {
             self.data.row_count()
@@ -550,8 +567,75 @@ impl GridModel {
     /// than 1 000 000 rows.
     pub fn apply_filter(&mut self) {
         self.recompute_filter();
+        self.rebuild_tree();
         // The row set may have shrunk below the current page.
         self.clamp_page();
+    }
+
+    /// Physical rows currently displayed, in display order, when that set
+    /// is narrower than "every row in the data source": the tree's visible
+    /// rows in tree mode, the filtered rows when a filter is applied.
+    /// `None` means every row is in scope (`0..data.row_count()`).
+    ///
+    /// Scope of the header checkbox and of `ToggleAllFilteredChecked`.
+    pub fn display_scope(&self) -> Option<&[u64]> {
+        if self.tree.is_active() {
+            Some(self.tree.rows())
+        } else if self.is_filter_applied() {
+            Some(&self.filtered_indices)
+        } else {
+            None
+        }
+    }
+
+    /// Rebuild the tree's display list from the data source's parent
+    /// links, the active sort (applied within each level) and the active
+    /// filter. Tree mode only takes effect for client-side models within
+    /// [`Self::MAX_CLIENT_SORT_ROWS`]; otherwise the grid stays flat.
+    /// Called by [`Self::apply_filter`], which every sort and filter
+    /// change goes through.
+    pub fn rebuild_tree(&mut self) {
+        let n = self.data.row_count();
+        if !self.tree.enabled
+            || self.mode != DataSourceMode::ClientSide
+            || n > Self::MAX_CLIENT_SORT_ROWS
+        {
+            self.tree.deactivate();
+            return;
+        }
+        let matches = if self.is_filter_applied() {
+            Some(self.filtered_indices.as_slice())
+        } else {
+            None
+        };
+        let data = &self.data;
+        self.tree
+            .rebuild(n, |r| data.parent(r), &self.sort_order, matches);
+    }
+
+    /// Index of the column that carries the tree's indentation and
+    /// chevron, `None` when tree mode is not active. Falls back to the
+    /// first column when [`TreeState::column`] is unset or unknown.
+    pub fn tree_column_index(&self) -> Option<usize> {
+        if !self.tree.is_active() || self.columns.is_empty() {
+            return None;
+        }
+        let found = self
+            .tree
+            .column
+            .as_deref()
+            .and_then(|key| self.columns.iter().position(|c| c.key == key));
+        Some(found.unwrap_or(0))
+    }
+
+    /// Tree info (depth, children, expansion) for a display row, `None`
+    /// when tree mode is not active or the row is out of range.
+    pub fn tree_row_info(&self, logical: u64) -> Option<TreeRowInfo> {
+        if !self.tree.is_active() {
+            return None;
+        }
+        let physical = *self.tree.rows().get(logical as usize)?;
+        Some(self.tree.row_info(physical))
     }
 
     fn recompute_filter(&mut self) {
@@ -1039,6 +1123,9 @@ pub struct GridModelBuilder {
     pagination_enabled: bool,
     page_size: u64,
     page_size_options: Vec<u64>,
+    tree_data: bool,
+    tree_column: Option<String>,
+    default_expanded_depth: ExpandDepth,
 }
 
 impl GridModelBuilder {
@@ -1069,7 +1156,32 @@ impl GridModelBuilder {
             pagination_enabled: false,
             page_size: DEFAULT_PAGE_SIZE,
             page_size_options: DEFAULT_PAGE_SIZE_OPTIONS.to_vec(),
+            tree_data: false,
+            tree_column: None,
+            default_expanded_depth: ExpandDepth::None,
         }
+    }
+
+    /// Enable hierarchical rows: rows are linked through
+    /// [`DataSource::parent`] and shown as an expandable tree (see
+    /// [`crate::tree`]). Client-side models only. Defaults to `false`.
+    pub fn tree_data(mut self, v: bool) -> Self {
+        self.tree_data = v;
+        self
+    }
+
+    /// Key of the column that carries the tree's indentation and chevron.
+    /// Defaults to the first column.
+    pub fn tree_column(mut self, key: impl Into<String>) -> Self {
+        self.tree_column = Some(key.into());
+        self
+    }
+
+    /// How many tree levels start expanded. Defaults to
+    /// [`ExpandDepth::None`] (only the roots are visible).
+    pub fn default_expanded_depth(mut self, depth: ExpandDepth) -> Self {
+        self.default_expanded_depth = depth;
+        self
     }
 
     /// Set the data row height in logical pixels.
@@ -1216,6 +1328,10 @@ impl GridModelBuilder {
         model.pagination_enabled = self.pagination_enabled;
         model.page_size = self.page_size;
         model.page_size_options = self.page_size_options;
+        model.tree.enabled = self.tree_data;
+        model.tree.column = self.tree_column;
+        model.tree.default_depth = self.default_expanded_depth;
+        model.rebuild_tree();
         model
     }
 }

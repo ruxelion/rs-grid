@@ -237,6 +237,17 @@ pub struct Theme {
     /// Color of the check mark (checked) or dash (indeterminate).
     pub checkbox_mark_color: Color,
 
+    // ── tree data (hierarchical rows) ──────────────────────────────────
+    /// Horizontal indentation per tree level in logical pixels. Also the
+    /// width of the chevron slot reserved in front of every row's content
+    /// in the tree column (leaves keep the slot empty so siblings align).
+    pub tree_indent: f64,
+    /// Size (width of the collapsed ▸ / height of the expanded ▾) of the
+    /// tree chevron in logical pixels.
+    pub tree_chevron_size: f64,
+    /// Color of the tree chevron.
+    pub tree_chevron_color: Color,
+
     // ── spacing
     // ──────────────────────────────────────────────────────────────
     /// Horizontal padding inside each cell in logical pixels.
@@ -501,6 +512,10 @@ impl Theme {
             checkbox_border_width: 1.5,
             checkbox_checked_bg: Color::rgb(66, 42, 213),
             checkbox_mark_color: Color::rgb(255, 255, 255),
+            // tree data
+            tree_indent: 16.0,
+            tree_chevron_size: 10.0,
+            tree_chevron_color: Color::rgb(100, 116, 139),
             // spacing
             cell_padding: 12.0,
             // scrollbar
@@ -667,6 +682,10 @@ impl Theme {
             checkbox_border_width: 1.5,
             checkbox_checked_bg: Color::rgb(99, 80, 240),
             checkbox_mark_color: Color::rgb(255, 255, 255),
+            // tree data
+            tree_indent: 16.0,
+            tree_chevron_size: 10.0,
+            tree_chevron_color: Color::rgb(160, 168, 180),
             // spacing
             cell_padding: 12.0,
             // scrollbar
@@ -833,6 +852,10 @@ impl Theme {
             checkbox_border_width: 1.5,
             checkbox_checked_bg: Color::rgb(99, 80, 240),
             checkbox_mark_color: Color::rgb(255, 255, 255),
+            // tree data
+            tree_indent: 16.0,
+            tree_chevron_size: 10.0,
+            tree_chevron_color: Color::rgb(150, 158, 170),
             // spacing
             cell_padding: 12.0,
             // scrollbar

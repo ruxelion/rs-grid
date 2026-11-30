@@ -141,6 +141,34 @@ all, so `SceneFrame::hit_button` (used by `rs-grid-web`'s click dispatch)
 correctly finds nothing there — no separate "disabled" click state to
 maintain.
 
+### Tree column prefix (`emit_tree_prefix`)
+
+When `model.tree.is_active()` and `ci == model.tree_column_index()`,
+`emit_cell` calls `emit_tree_prefix` right after computing the clip and
+before the format dispatch. It reserves `(depth + 1) × Theme::tree_indent`
+in front of the content: `depth` levels of indentation plus one chevron
+slot (`tree_indent` wide, after `cell_padding`). Every content branch
+(text, styled, image, image-text, progress bar, loading skeleton) is laid
+out in the returned `(content_x, content_w)` box instead of `(cx,
+col.width)`; overlays (selection, locked, invalid, decoration) and cell
+buttons still span the full cell. Leaves keep the empty slot so siblings
+align.
+
+- Rows with children get a filled triangle `Polygon` (▸ collapsed / ▾
+  expanded; `Theme::tree_chevron_size`, `tree_chevron_color`) — no new
+  primitive. `PolygonPrimitive` has no clip, so the glyph is skipped when
+  its slot is not fully inside the cell's clip (same rule as the checkbox's
+  check mark).
+- The **whole slot** (clipped to the visible cell) is registered as a
+  `TreeToggleZone { row, physical, x, y, width, height }` in
+  `SceneFrame::tree_zones` (`hit_tree_toggle`), the same pattern as
+  `ButtonZone`/`FooterZone`: `rs-grid-web` routes the click without
+  recomputing the layout. `tree_zones` is skipped by serde when empty, and
+  the Debug insta snapshots gained a `tree_zones: []` line.
+- Theme: `tree_indent` (16), `tree_chevron_size` (10),
+  `tree_chevron_color` — `--rs-grid-tree-indent`,
+  `--rs-grid-tree-chevron-size`, `--rs-grid-tree-chevron-color`.
+
 ### Column separators (data rows)
 
 A themed vertical line at each column boundary in the data-row area

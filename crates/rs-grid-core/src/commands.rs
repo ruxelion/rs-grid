@@ -33,6 +33,7 @@ use crate::{
 /// | **Row checkboxes** | `ToggleRowChecked`, `ExtendRowChecked`, `ToggleAllFilteredChecked`, `SetShowCheckboxColumn`, `SetCheckboxColumnWidth` |
 /// | **Meta** | `SetHoveredRow`, `SetHeaderHeight`, `SetFilterRowHeight`, `SetShowFilterRow`, `SetRowHeight`, `SetRowNumberWidth`, `NotifyPageLoaded`, `SetTotalRowCount` |
 /// | **Footer & pagination** | `SetShowFooter`, `SetFooterHeight`, `SetFooterLabels`, `SetPaginationEnabled`, `SetPage`, `SetPageSize`, `SetPageSizeOptions` |
+/// | **Tree** | `SetTreeData`, `ToggleRowExpanded`, `SetRowExpanded`, `ExpandAll`, `CollapseAll` |
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum GridCommand {
@@ -370,6 +371,29 @@ pub enum GridCommand {
     /// Replace the choices offered by the footer's rows-per-page
     /// selector. Zero entries are dropped; an empty result is ignored.
     SetPageSizeOptions(Vec<u64>),
+    /// Turn hierarchical rows (tree mode, see [`crate::tree`]) on or off.
+    /// Rows are linked through `DataSource::parent`; client-side models
+    /// only. Clears the selection and resets the vertical scroll. Not
+    /// undoable.
+    SetTreeData(bool),
+    /// Expand a collapsed row or collapse an expanded one (tree mode).
+    /// `row` is the **physical** (data source) index, which does not move
+    /// when rows are sorted, filtered or collapsed. The selection follows
+    /// its rows; a selected row that becomes hidden moves to its nearest
+    /// visible ancestor. No-op outside tree mode. Not undoable.
+    ToggleRowExpanded(u64),
+    /// Expand or collapse a row (tree mode). `row` is the physical index,
+    /// as for `ToggleRowExpanded`. No-op when already in that state.
+    SetRowExpanded {
+        /// Physical (data source) row index.
+        row: u64,
+        /// `true` to expand, `false` to collapse.
+        expanded: bool,
+    },
+    /// Expand every row (tree mode).
+    ExpandAll,
+    /// Collapse every row, leaving only the roots visible (tree mode).
+    CollapseAll,
 }
 
 /// Value returned by [`crate::state::GridState::apply`]

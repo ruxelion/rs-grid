@@ -130,6 +130,9 @@ struct Inner {
     /// Optional callback fired after every command that mutates
     /// `checked_rows` (row checkbox toggle, header select-all/deselect-all).
     on_checked_rows_changed: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Optional callback fired after every tree command (expand,
+    /// collapse, expand/collapse all, tree mode on/off).
+    on_row_expansion_changed: RefCell<Option<Rc<dyn Fn()>>>,
     /// Optional callback fired after every command that changes the
     /// active sort (header click, context-menu sort actions).
     on_sort_changed: RefCell<Option<Rc<dyn Fn()>>>,
@@ -397,6 +400,7 @@ impl GridCanvas {
             on_columns_changed: RefCell::new(None),
             on_selection_changed: RefCell::new(None),
             on_checked_rows_changed: RefCell::new(None),
+            on_row_expansion_changed: RefCell::new(None),
             on_sort_changed: RefCell::new(None),
             on_page_change: RefCell::new(None),
             on_validation_error: RefCell::new(None),
@@ -726,6 +730,52 @@ impl GridCanvas {
             .sort
             .as_ref()
             .map(|s| (s.col_key.clone(), s.dir.clone()))
+    }
+
+    /// Turn hierarchical rows (tree mode) on or off. Rows are linked
+    /// through `DataSource::parent` (e.g. `RowRecord::set_parent` for a
+    /// `VecDataSource`); usually configured up front with
+    /// `GridModelBuilder::tree_data(true)`. Client-side models only.
+    pub fn set_tree_data(&self, enabled: bool) {
+        self.dispatch(GridCommand::SetTreeData(enabled));
+    }
+
+    /// Expand or collapse a tree row. `physical_row` is the data source
+    /// index, which does not move when rows are sorted, filtered or
+    /// collapsed.
+    pub fn set_row_expanded(&self, physical_row: u64, expanded: bool) {
+        self.dispatch(GridCommand::SetRowExpanded {
+            row: physical_row,
+            expanded,
+        });
+    }
+
+    /// Toggle a tree row (see [`GridCanvas::set_row_expanded`]).
+    pub fn toggle_row_expanded(&self, physical_row: u64) {
+        self.dispatch(GridCommand::ToggleRowExpanded(physical_row));
+    }
+
+    /// Expand every tree row.
+    pub fn expand_all(&self) {
+        self.dispatch(GridCommand::ExpandAll);
+    }
+
+    /// Collapse every tree row (only the roots stay visible).
+    pub fn collapse_all(&self) {
+        self.dispatch(GridCommand::CollapseAll);
+    }
+
+    /// Whether a tree row (physical index) is expanded. Always `false`
+    /// outside tree mode.
+    pub fn is_row_expanded(&self, physical_row: u64) -> bool {
+        let s = self.0.state.borrow();
+        s.model.tree.is_active() && s.model.tree.is_expanded(physical_row)
+    }
+
+    /// Number of rows currently displayed (after filter and, in tree mode,
+    /// collapsed rows removed). Ignores pagination.
+    pub fn visible_row_count(&self) -> u64 {
+        self.0.state.borrow().model.display_row_count()
     }
 
     /// Show or hide the row-selection checkbox column.

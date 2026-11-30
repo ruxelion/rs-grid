@@ -371,6 +371,16 @@ span mirrors `on_page_change` as `"<page>/<size>"`):
 - `dblclick on the footer does not edit the row hidden beneath it`
 - `turning pagination off restores continuous scrolling`
 
+`e2e/tests/tree.spec.ts` — tree data (harness "Data source: Tree (3 levels)",
+5 sites → 3 warehouses → 4 items, collapsed by default; `tree-state` span
+mirrors `visible_row_count()` via `on_row_expansion_changed`):
+- `starts collapsed: only the 5 roots are visible`
+- `clicking a chevron expands then collapses the row`
+- `clicking the cell text does not toggle the row`
+- `dblclick on a chevron does not open the editor`
+- `keyboard: Arrow Right expands, Arrow Left collapses, Enter toggles`
+- `Arrow Right off the tree column still moves the selection`
+
 `e2e/tests/csp.spec.ts` — Content Security Policy, no violations on load.
 
 **Canvas note**: the grid is rendered on `<canvas>`, not in the DOM.

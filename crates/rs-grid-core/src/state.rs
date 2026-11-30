@@ -7,6 +7,7 @@ mod cmd_scroll;
 mod cmd_search;
 mod cmd_selection;
 mod cmd_sort_filter;
+mod cmd_tree;
 mod cmd_undo;
 
 use std::collections::HashSet;
@@ -124,6 +125,11 @@ impl GridState {
     ) -> Self {
         model.recalculate_flex_widths(viewport_width);
         model.rebuild_offsets();
+        // A model whose `tree` was configured directly (not through the
+        // builder, which already did this) gets its display list here.
+        if model.tree.enabled && !model.tree.is_active() {
+            model.rebuild_tree();
+        }
         let mut state = Self {
             model,
             viewport: ViewportState::new(viewport_width, viewport_height),
@@ -237,6 +243,12 @@ impl GridState {
             | GridCommand::SetPageSizeOptions(_)
             | GridCommand::NotifyPageLoaded
             | GridCommand::SetTotalRowCount(_) => self.cmd_meta(cmd),
+
+            GridCommand::SetTreeData(_)
+            | GridCommand::ToggleRowExpanded(_)
+            | GridCommand::SetRowExpanded { .. }
+            | GridCommand::ExpandAll
+            | GridCommand::CollapseAll => self.cmd_tree(cmd),
         }
     }
 
@@ -324,14 +336,14 @@ impl GridState {
     }
 
     /// Tri-state of the header checkbox: `Checked` when every row
-    /// currently passing the active filter (or every row, if
-    /// unfiltered) is checked, `Unchecked` when none are, otherwise
+    /// currently in scope (see `GridModel::display_scope`: the rows
+    /// passing the active filter, the rows the tree shows, or every row)
+    /// is checked, `Unchecked` when none are, otherwise
     /// `Indeterminate`.
     pub fn checkbox_header_state(&self) -> CheckboxTriState {
-        let total = if self.model.is_filter_applied() {
-            self.model.filtered_indices.len() as u64
-        } else {
-            self.model.data.row_count()
+        let total = match self.model.display_scope() {
+            Some(rows) => rows.len() as u64,
+            None => self.model.data.row_count(),
         };
         if total == 0 {
             return CheckboxTriState::Unchecked;
@@ -347,13 +359,12 @@ impl GridState {
     }
 
     /// Number of checked rows among those currently in scope: the rows
-    /// passing the active filter, or every row when unfiltered. Stale
+    /// passing the active filter or shown by the tree, or every row
+    /// otherwise. Stale
     /// physical ids left over from a shrunk dataset are ignored.
     pub fn checked_row_count(&self) -> u64 {
-        if self.model.is_filter_applied() {
-            self.model
-                .filtered_indices
-                .iter()
+        if let Some(rows) = self.model.display_scope() {
+            rows.iter()
                 .filter(|id| self.checked_rows.contains(id))
                 .count() as u64
         } else {

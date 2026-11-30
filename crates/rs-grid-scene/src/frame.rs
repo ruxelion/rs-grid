@@ -91,6 +91,40 @@ impl FooterZone {
     }
 }
 
+/// A hit-testable zone for a tree row's chevron (expand / collapse).
+///
+/// Populated by `SceneBuilder::build()` for every visible tree row that has
+/// children; the web layer reads it on mousedown so a click on the chevron
+/// toggles the row instead of starting a cell selection.
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct TreeToggleZone {
+    /// Display (logical) row index.
+    pub row: u64,
+    /// Physical (data source) row index — what
+    /// `GridCommand::ToggleRowExpanded` takes.
+    pub physical: u64,
+    /// Left edge in viewport-relative logical pixels.
+    pub x: f64,
+    /// Top edge in viewport-relative logical pixels.
+    pub y: f64,
+    /// Width in logical pixels.
+    pub width: f64,
+    /// Height in logical pixels.
+    pub height: f64,
+}
+
+impl TreeToggleZone {
+    /// Returns `true` when `(vx, vy)` falls inside this zone.
+    #[inline]
+    pub fn contains(&self, vx: f64, vy: f64) -> bool {
+        vx >= self.x
+            && vx < self.x + self.width
+            && vy >= self.y
+            && vy < self.y + self.height
+    }
+}
+
 /// A complete, immutable snapshot of what should be drawn for one frame.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
@@ -110,6 +144,13 @@ pub struct SceneFrame {
         serde(skip_serializing_if = "Vec::is_empty")
     )]
     pub footer_zones: Vec<FooterZone>,
+    /// Tree chevron hit-zones (empty outside tree mode). Omitted from the
+    /// serialized form when empty, like `footer_zones`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(skip_serializing_if = "Vec::is_empty")
+    )]
+    pub tree_zones: Vec<TreeToggleZone>,
     /// Viewport width in logical pixels.
     pub viewport_width: f64,
     /// Viewport height in logical pixels.
@@ -125,6 +166,7 @@ impl SceneFrame {
             primitives: Vec::new(),
             button_zones: Vec::new(),
             footer_zones: Vec::new(),
+            tree_zones: Vec::new(),
             viewport_width,
             viewport_height,
             dpr,
@@ -157,6 +199,19 @@ impl SceneFrame {
     /// Return the first [`FooterZone`] that contains `(vx, vy)`.
     pub fn hit_footer(&self, vx: f64, vy: f64) -> Option<&FooterZone> {
         self.footer_zones.iter().find(|z| z.contains(vx, vy))
+    }
+
+    /// Append a tree chevron zone to the frame.
+    #[inline]
+    pub fn push_tree_zone(&mut self, z: TreeToggleZone) {
+        self.tree_zones.push(z);
+    }
+
+    /// Return the tree chevron zone that contains `(vx, vy)`. Only
+    /// visible rows have zones, so this scan is bounded by the viewport,
+    /// not by the row count.
+    pub fn hit_tree_toggle(&self, vx: f64, vy: f64) -> Option<&TreeToggleZone> {
+        self.tree_zones.iter().find(|z| z.contains(vx, vy))
     }
 
     /// Return the number of primitives in this frame.

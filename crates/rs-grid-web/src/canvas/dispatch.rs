@@ -150,6 +150,16 @@ impl GridCanvas {
                 | GridCommand::ExtendRowChecked(_)
                 | GridCommand::ToggleAllFilteredChecked
         );
+        // Tree commands — fire on_row_expansion_changed so a host can
+        // persist the expansion state or refresh counters.
+        let is_tree_change = matches!(
+            cmd,
+            GridCommand::ToggleRowExpanded(_)
+                | GridCommand::SetRowExpanded { .. }
+                | GridCommand::ExpandAll
+                | GridCommand::CollapseAll
+                | GridCommand::SetTreeData(_)
+        );
         // Commands that may expose new rows — trigger a page fetch in
         // server-side pagination mode (PageCacheDataSource).
         let triggers_fetch = triggers_fetch(&cmd);
@@ -243,6 +253,12 @@ impl GridCanvas {
                 cb();
             }
         }
+        if is_tree_change {
+            let cb = self.0.on_row_expansion_changed.borrow().clone();
+            if let Some(cb) = cb {
+                cb();
+            }
+        }
         if page_before != page_after {
             let cb = self.0.on_page_change.borrow().clone();
             if let Some(cb) = cb {
@@ -326,6 +342,20 @@ impl GridCanvas {
     /// safe (see [`GridCanvas::set_on_change`] for the mechanism).
     pub fn set_on_checked_rows_changed(&self, cb: impl Fn() + 'static) {
         *self.0.on_checked_rows_changed.borrow_mut() = Some(Rc::new(cb));
+    }
+
+    /// Register a callback fired after every tree command:
+    /// `ToggleRowExpanded` (chevron click, Enter), `SetRowExpanded`
+    /// (Arrow Right / Left), `ExpandAll`, `CollapseAll`, `SetTreeData`.
+    /// Read [`GridCanvas::is_row_expanded`] /
+    /// [`GridCanvas::visible_row_count`] to get the new state.
+    ///
+    /// # Re-entrancy
+    ///
+    /// Dispatching another `GridCommand` from inside this callback is
+    /// safe (see [`GridCanvas::set_on_change`] for the mechanism).
+    pub fn set_on_row_expansion_changed(&self, cb: impl Fn() + 'static) {
+        *self.0.on_row_expansion_changed.borrow_mut() = Some(Rc::new(cb));
     }
 
     /// Register a callback fired after every command that changes the

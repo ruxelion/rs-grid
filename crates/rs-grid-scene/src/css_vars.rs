@@ -208,6 +208,13 @@ pub fn theme_to_css_vars(t: &Theme) -> Vec<(&'static str, String)> {
             "--rs-grid-checkbox-mark-color",
             fmt_color(t.checkbox_mark_color),
         ),
+        // tree data
+        ("--rs-grid-tree-indent", fmt_px(t.tree_indent)),
+        ("--rs-grid-tree-chevron-size", fmt_px(t.tree_chevron_size)),
+        (
+            "--rs-grid-tree-chevron-color",
+            fmt_color(t.tree_chevron_color),
+        ),
         // spacing
         ("--rs-grid-cell-padding", fmt_px(t.cell_padding)),
         // scrollbar
@@ -515,6 +522,11 @@ pub fn theme_from_css_vars_with(get: impl Fn(&str) -> Option<String>) -> Theme {
         color("--rs-grid-checkbox-checked-bg", t.checkbox_checked_bg);
     t.checkbox_mark_color =
         color("--rs-grid-checkbox-mark-color", t.checkbox_mark_color);
+    t.tree_indent = px("--rs-grid-tree-indent", t.tree_indent);
+    t.tree_chevron_size =
+        px("--rs-grid-tree-chevron-size", t.tree_chevron_size);
+    t.tree_chevron_color =
+        color("--rs-grid-tree-chevron-color", t.tree_chevron_color);
     t.cell_padding = px("--rs-grid-cell-padding", t.cell_padding);
     t.scrollbar_width = px("--rs-grid-scrollbar-width", t.scrollbar_width);
     t.scrollbar_radius = px("--rs-grid-scrollbar-radius", t.scrollbar_radius);
@@ -815,6 +827,9 @@ mod tests {
             checkbox_border_width: 85.0,
             checkbox_checked_bg: c(86),
             checkbox_mark_color: c(87),
+            tree_indent: 406.0,
+            tree_chevron_size: 407.0,
+            tree_chevron_color: c(243),
             cell_padding: 32.0,
             scrollbar_width: 33.0,
             scrollbar_radius: 34.0,

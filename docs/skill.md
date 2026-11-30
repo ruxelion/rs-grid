@@ -207,6 +207,34 @@ list. `GridModel::is_filter_applied() -> bool` distinguishes "no filter
 active" from "a filter is active and matches zero rows" — both leave
 `filtered_indices` empty otherwise.
 
+#### Tree data
+
+Hierarchical rows in one grid (AG Grid's "tree data"). A row names its parent
+through `DataSource::parent(row) -> Option<u64>` (physical index; default
+`None`) — for `VecDataSource`, `RowRecord::set_parent(Some(i))`. Enable with
+`GridModelBuilder::tree_data(true)`, optionally `.tree_column("key")`
+(default: first column) and `.default_expanded_depth(ExpandDepth::…)`
+(`None` = collapsed, the default; `All`; `Levels(n)`). Client-side models
+within `MAX_CLIENT_SORT_ROWS` only — otherwise the grid stays flat.
+
+```rust
+SetTreeData(bool)                           // tree mode on/off; clears the selection
+ToggleRowExpanded(u64)                      // physical row index — chevron click, Enter
+SetRowExpanded { row: u64, expanded: bool } // physical row index — Arrow Right / Left
+ExpandAll
+CollapseAll
+```
+
+Sort applies within each level; a filter keeps matches, their ancestors
+(expanded through a temporary overlay that does not touch the user's
+expansion state) and their descendants. "Check all" covers the displayed
+rows only. The selection follows its rows across expand/collapse (a hidden
+row moves to its nearest visible ancestor). Not undoable. Keyboard intent →
+command: `GridState::tree_key_command(TreeKey::{Expand, Collapse, Toggle})`
+(`None` = the key keeps its usual meaning). Web: `expand_all`,
+`collapse_all`, `set_row_expanded`, `toggle_row_expanded`,
+`is_row_expanded`, `visible_row_count`, `set_on_row_expansion_changed`.
+
 #### Editing
 
 ```rust

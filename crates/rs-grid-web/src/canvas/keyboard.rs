@@ -1,4 +1,7 @@
-use rs_grid_core::commands::{CommandOutput, GridCommand};
+use rs_grid_core::{
+    commands::{CommandOutput, GridCommand},
+    tree::TreeKey,
+};
 use wasm_bindgen::{JsCast, prelude::Closure};
 use web_sys::{ClipboardEvent, KeyboardEvent};
 
@@ -23,6 +26,26 @@ impl GridCanvas {
             }
             let key = evt.key();
             let shift = evt.shift_key();
+            // Tree column: Arrow Right expands, Arrow Left collapses or
+            // goes to the parent, Enter toggles. When the core says the key
+            // has no tree meaning here (leaf, other column, no tree), it
+            // falls through to its usual behaviour below.
+            let modifier =
+                shift || evt.ctrl_key() || evt.meta_key() || evt.alt_key();
+            let tree_key = match key.as_str() {
+                "ArrowRight" if !modifier => Some(TreeKey::Expand),
+                "ArrowLeft" if !modifier => Some(TreeKey::Collapse),
+                "Enter" if !modifier => Some(TreeKey::Toggle),
+                _ => None,
+            };
+            if let Some(tk) = tree_key {
+                let cmd = gc.0.state.borrow().tree_key_command(tk);
+                if let Some(cmd) = cmd {
+                    evt.prevent_default();
+                    gc.dispatch(cmd);
+                    return;
+                }
+            }
             match key.as_str() {
                 "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" => {
                     if !gc.0.state.borrow().selection.has_selection() {

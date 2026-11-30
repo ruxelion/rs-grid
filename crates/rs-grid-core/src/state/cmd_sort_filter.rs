@@ -48,12 +48,10 @@ impl GridState {
                     }
                 };
                 self.sort = new_sort;
-                // Reapply filter with updated sort order.
-                if !self.model.filters.is_empty()
-                    || !self.model.value_filters.is_empty()
-                {
-                    self.model.apply_filter();
-                }
+                // Reapply filter (and rebuild the tree's per-level order)
+                // with the updated sort order. Cheap when no filter is
+                // active and tree mode is off.
+                self.model.apply_filter();
                 self.viewport.scroll_y = 0.0;
                 if sorted || self.sort_is_delegated() {
                     CommandOutput::None
@@ -70,11 +68,8 @@ impl GridState {
                     dir: dir.clone(),
                 });
                 let sorted = self.model.apply_sort(&col_key, &dir);
-                if !self.model.filters.is_empty()
-                    || !self.model.value_filters.is_empty()
-                {
-                    self.model.apply_filter();
-                }
+                // Same as ToggleSort: refresh filter + tree order.
+                self.model.apply_filter();
                 self.viewport.scroll_y = 0.0;
                 if sorted || self.sort_is_delegated() {
                     CommandOutput::None
@@ -89,11 +84,8 @@ impl GridState {
                 self.sort = None;
                 self.model.sort_order.clear();
                 self.model.invalidate_sort_cache();
-                if !self.model.filters.is_empty()
-                    || !self.model.value_filters.is_empty()
-                {
-                    self.model.apply_filter();
-                }
+                // Same as ToggleSort: refresh filter + tree order.
+                self.model.apply_filter();
                 self.viewport.scroll_y = 0.0;
                 CommandOutput::None
             }

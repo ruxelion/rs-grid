@@ -194,6 +194,11 @@ impl GridCanvas {
                 });
                 return;
             }
+            // A double-click on a tree chevron is two toggles, not an
+            // edit request.
+            if gc.hit_tree_toggle(x, y).is_some() {
+                return;
+            }
             let coord = gc.0.state.borrow().hit_test(x, y);
             if let Some(coord) = coord {
                 let col_key =
@@ -535,6 +540,21 @@ impl GridCanvas {
                     }
                     return;
                 }
+            }
+
+            // ── tree chevron ──────────────────────────────
+            //
+            // Toggles the row instead of starting a selection drag. The
+            // cell is selected first so the keyboard (Arrow Left/Right,
+            // Enter) continues from it; `ToggleRowExpanded` then keeps the
+            // selection on the same row.
+            if let Some((_, physical)) = gc.hit_tree_toggle(x, y) {
+                let coord = gc.0.state.borrow().hit_test(x, y);
+                if let Some(coord) = coord {
+                    gc.dispatch(GridCommand::SelectCell(coord));
+                }
+                gc.dispatch(GridCommand::ToggleRowExpanded(physical));
+                return;
             }
 
             // ── cell selection ────────────────────────────

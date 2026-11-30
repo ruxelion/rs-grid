@@ -19,6 +19,7 @@ It must remain testable with standard native `cargo test`.
 | `scrollbar` | Scrollbar state (geometry, dragging) |
 | `validation` | `ValidationRule` (declarative per-column rules) and `InvalidEditMode` (revert vs. block policy) |
 | `filter` | `FilterOp`/`FilterCondition` — per-column filter operators and conditions |
+| `tree` | Hierarchical rows: `TreeIndex` (parent links → depths + ordered children), `flatten`, `TreeState` (expansion + cached display list) |
 
 ## Critical invariants
 
@@ -406,6 +407,60 @@ rows into pages. Both are `Meta`, non-undoable commands (`SetShowFooter`,
   the host fills with localized text — the scene crate has no locale access).
 - `PageCacheDataSource`'s own `page_size` is a server-fetch detail and is
   unrelated to the UI page size.
+
+## Tree data (`tree`, `GridModel::tree`)
+
+Hierarchical rows (AG Grid "tree data"). Rows link to a parent through
+`DataSource::parent(row) -> Option<u64>` (physical index, default `None`;
+`VecDataSource` reads `RowRecord::parent`). Opt-in via
+`GridModelBuilder::tree_data(true)` / `GridCommand::SetTreeData`.
+
+- **One more display layer.** `GridModel::tree: TreeState` caches the
+  visible rows (display → physical) and their inverse. When
+  `tree.is_active()`, `logical_to_physical()` and `display_row_count()` read
+  it *before* `filtered_indices`/`sort_order`, so row indices everywhere else
+  (selection, edits, hit-testing, `row_top = index × row_height`) are
+  unchanged display indices. Active only for `ClientSide` models with
+  `row_count <= MAX_CLIENT_SORT_ROWS`; otherwise `rebuild_tree()` deactivates
+  it and the grid stays flat.
+- **Rebuild path.** `GridModel::apply_filter()` = `recompute_filter()` +
+  `rebuild_tree()` + `clamp_page()`. Every sort handler now calls
+  `apply_filter()` **unconditionally** (it used to skip it without filters)
+  so the per-level order follows the sort. `rebuild_tree()` is O(n): it
+  resolves parents into a CSR child index filled in `sort_order` (siblings
+  inherit the sort — no comparator of its own), then flattens. Expansion
+  commands only re-run `TreeState::reflatten()` (no parent resolution).
+- **Invalid links** (out of range, self, cycles) are repaired, never
+  rejected: the offending row becomes a root (`TreeIndex::build`).
+- **Expansion state** = `default_depth: ExpandDepth` XOR a `toggled` set, so
+  `ExpandAll`/`CollapseAll` are O(1). Default is `ExpandDepth::None`
+  (collapsed). Leaves are never put in the set.
+- **Filter.** `FilterMarks` marks matches and their ancestors. A row is kept
+  when it matches, has a matching descendant, or has a matching ancestor.
+  Ancestors of matches are shown expanded through an overlay
+  (`(base || ancestor) XOR filter_toggled`) — the user's own state is left
+  untouched and returns when the filter is cleared; `filter_toggled` is
+  dropped whenever the match set changes.
+- **Scope of checkboxes.** `GridModel::display_scope()` (tree rows, else
+  filtered rows, else `None` = all) backs `checkbox_header_state`,
+  `checked_row_count` and `ToggleAllFilteredChecked` — collapsed children
+  are not in scope.
+- **Commands** (`state/cmd_tree.rs`, not undoable): `SetTreeData(bool)`,
+  `ToggleRowExpanded(u64)`, `SetRowExpanded { row, expanded }`,
+  `ExpandAll`, `CollapseAll`. Rows are **physical** indices. Expansion
+  changes remap the selection (physical before → display after, nearest
+  visible ancestor when hidden; a full-column selection keeps spanning all
+  rows), the edit session (dropped if its row is hidden), and reset the
+  hover / checkbox shift-click anchor, then re-clamp page and scroll.
+- **Keyboard** is resolved here, not in the web layer:
+  `GridState::tree_key_command(TreeKey)` returns the command for Arrow
+  Right (expand), Arrow Left (collapse, else `MoveSelection` to the parent —
+  which reveals it) and Enter (toggle), or `None` when the key should keep
+  its usual meaning (not a single cell in the tree column, leaf, …).
+- **Render info**: `GridModel::tree_column_index()` (key lookup, O(columns),
+  falling back to column 0) and `tree_row_info(display_row) -> TreeRowInfo {
+  physical, depth, has_children, expanded }` (O(1)). Hit-testing is not
+  touched: the chevron's click target is a scene-side `TreeToggleZone`.
 
 ## Useful commands
 

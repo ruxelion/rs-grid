@@ -113,6 +113,21 @@ impl GridCanvas {
         }
     }
 
+    /// The tree chevron under `(vx, vy)`, from the last frame, as
+    /// `(display row, physical row)`.
+    pub(super) fn hit_tree_toggle(
+        &self,
+        vx: f64,
+        vy: f64,
+    ) -> Option<(u64, u64)> {
+        self.0
+            .last_frame
+            .borrow()
+            .as_ref()
+            .and_then(|f| f.hit_tree_toggle(vx, vy))
+            .map(|z| (z.row, z.physical))
+    }
+
     /// The enabled footer control under `(vx, vy)`, from the last frame.
     pub(super) fn hit_footer(&self, vx: f64, vy: f64) -> Option<FooterZone> {
         self.0

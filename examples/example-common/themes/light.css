@@ -71,6 +71,9 @@
   --rs-grid-checkbox-border-width: 1.5px;
   --rs-grid-checkbox-checked-bg: #422ad5;
   --rs-grid-checkbox-mark-color: #ffffff;
+  --rs-grid-tree-indent: 16px;
+  --rs-grid-tree-chevron-size: 10px;
+  --rs-grid-tree-chevron-color: #64748b;
   --rs-grid-cell-padding: 12px;
   --rs-grid-scrollbar-width: 14px;
   --rs-grid-scrollbar-radius: 4px;
