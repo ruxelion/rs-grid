@@ -208,6 +208,42 @@ pub fn theme_to_css_vars(t: &Theme) -> Vec<(&'static str, String)> {
             "--rs-grid-checkbox-mark-color",
             fmt_color(t.checkbox_mark_color),
         ),
+        // tree data
+        ("--rs-grid-tree-indent", fmt_px(t.tree_indent)),
+        (
+            "--rs-grid-tree-chevron-color",
+            fmt_color(t.tree_chevron_color),
+        ),
+        // row drag
+        (
+            "--rs-grid-row-drag-handle-width",
+            fmt_px(t.row_drag_handle_width),
+        ),
+        ("--rs-grid-row-drag-dot-size", fmt_px(t.row_drag_dot_size)),
+        (
+            "--rs-grid-row-drag-handle-color",
+            fmt_color(t.row_drag_handle_color),
+        ),
+        (
+            "--rs-grid-row-drag-handle-disabled-color",
+            fmt_color(t.row_drag_handle_disabled_color),
+        ),
+        (
+            "--rs-grid-row-drop-indicator",
+            fmt_color(t.row_drop_indicator),
+        ),
+        (
+            "--rs-grid-row-drop-line-width",
+            fmt_px(t.row_drop_line_width),
+        ),
+        (
+            "--rs-grid-row-drop-forbidden",
+            fmt_color(t.row_drop_forbidden),
+        ),
+        (
+            "--rs-grid-row-drag-source-opacity",
+            fmt_num(t.row_drag_source_opacity),
+        ),
         // spacing
         ("--rs-grid-cell-padding", fmt_px(t.cell_padding)),
         // scrollbar
@@ -215,7 +251,6 @@ pub fn theme_to_css_vars(t: &Theme) -> Vec<(&'static str, String)> {
         ("--rs-grid-scrollbar-radius", fmt_px(t.scrollbar_radius)),
         ("--rs-grid-scrollbar-inset", fmt_px(t.scrollbar_inset)),
         // column drag
-        ("--rs-grid-drag-overlay", fmt_color(t.drag_overlay)),
         ("--rs-grid-drag-ghost-bg", fmt_color(t.drag_ghost_bg)),
         ("--rs-grid-drag-ghost-text", fmt_color(t.drag_ghost_text)),
         (
@@ -515,11 +550,33 @@ pub fn theme_from_css_vars_with(get: impl Fn(&str) -> Option<String>) -> Theme {
         color("--rs-grid-checkbox-checked-bg", t.checkbox_checked_bg);
     t.checkbox_mark_color =
         color("--rs-grid-checkbox-mark-color", t.checkbox_mark_color);
+    t.tree_indent = px("--rs-grid-tree-indent", t.tree_indent);
+    t.tree_chevron_color =
+        color("--rs-grid-tree-chevron-color", t.tree_chevron_color);
+    t.row_drag_handle_width =
+        px("--rs-grid-row-drag-handle-width", t.row_drag_handle_width);
+    t.row_drag_dot_size =
+        px("--rs-grid-row-drag-dot-size", t.row_drag_dot_size);
+    t.row_drag_handle_color =
+        color("--rs-grid-row-drag-handle-color", t.row_drag_handle_color);
+    t.row_drag_handle_disabled_color = color(
+        "--rs-grid-row-drag-handle-disabled-color",
+        t.row_drag_handle_disabled_color,
+    );
+    t.row_drop_indicator =
+        color("--rs-grid-row-drop-indicator", t.row_drop_indicator);
+    t.row_drop_line_width =
+        px("--rs-grid-row-drop-line-width", t.row_drop_line_width);
+    t.row_drop_forbidden =
+        color("--rs-grid-row-drop-forbidden", t.row_drop_forbidden);
+    t.row_drag_source_opacity = px(
+        "--rs-grid-row-drag-source-opacity",
+        t.row_drag_source_opacity,
+    );
     t.cell_padding = px("--rs-grid-cell-padding", t.cell_padding);
     t.scrollbar_width = px("--rs-grid-scrollbar-width", t.scrollbar_width);
     t.scrollbar_radius = px("--rs-grid-scrollbar-radius", t.scrollbar_radius);
     t.scrollbar_inset = px("--rs-grid-scrollbar-inset", t.scrollbar_inset);
-    t.drag_overlay = color("--rs-grid-drag-overlay", t.drag_overlay);
     t.drag_ghost_bg = color("--rs-grid-drag-ghost-bg", t.drag_ghost_bg);
     t.drag_ghost_text = color("--rs-grid-drag-ghost-text", t.drag_ghost_text);
     t.drag_insert_line_width =
@@ -815,11 +872,20 @@ mod tests {
             checkbox_border_width: 85.0,
             checkbox_checked_bg: c(86),
             checkbox_mark_color: c(87),
+            tree_indent: 406.0,
+            tree_chevron_color: c(243),
+            row_drag_handle_width: 408.0,
+            row_drag_dot_size: 409.0,
+            row_drag_handle_color: c(244),
+            row_drag_handle_disabled_color: c(245),
+            row_drop_indicator: c(246),
+            row_drop_line_width: 410.0,
+            row_drop_forbidden: c(247),
+            row_drag_source_opacity: 0.25,
             cell_padding: 32.0,
             scrollbar_width: 33.0,
             scrollbar_radius: 34.0,
             scrollbar_inset: 35.0,
-            drag_overlay: c(36),
             drag_ghost_bg: c(37),
             drag_ghost_text: c(38),
             drag_insert_line_width: 39.0,

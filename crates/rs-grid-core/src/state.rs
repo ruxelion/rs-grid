@@ -3,10 +3,12 @@ mod cmd_column;
 mod cmd_edit;
 mod cmd_meta;
 mod cmd_row_check;
+mod cmd_row_move;
 mod cmd_scroll;
 mod cmd_search;
 mod cmd_selection;
 mod cmd_sort_filter;
+mod cmd_tree;
 mod cmd_undo;
 
 use std::collections::HashSet;
@@ -28,7 +30,8 @@ use crate::{
 ///
 /// # Undo history
 ///
-/// Cell edits, pastes, column resizes and column moves are recorded in an
+/// Cell edits, pastes, column resizes, column moves and row moves are
+/// recorded in an
 /// internal undo stack capped at **100 entries**. Once the cap is reached
 /// the oldest entry is evicted (FIFO). Selection and scroll changes are
 /// not undoable.
@@ -81,6 +84,9 @@ pub struct GridState {
     /// rows the same way dragging a text/file selection does, instead
     /// of only ever growing the checked set.
     checked_row_last_extend: Option<u64>,
+    /// Row being dragged and the move that puts it back where the drag
+    /// started (set by the first `PreviewRowMove`).
+    row_drag_origin: Option<(u64, crate::row_move::ResolvedMove)>,
     /// Undo/redo history.
     history: UndoHistory,
 }
@@ -124,6 +130,11 @@ impl GridState {
     ) -> Self {
         model.recalculate_flex_widths(viewport_width);
         model.rebuild_offsets();
+        // A model whose `tree` was configured directly (not through the
+        // builder, which already did this) gets its display list here.
+        if model.tree.enabled && !model.tree.is_active() {
+            model.rebuild_tree();
+        }
         let mut state = Self {
             model,
             viewport: ViewportState::new(viewport_width, viewport_height),
@@ -135,6 +146,7 @@ impl GridState {
             checked_rows: HashSet::new(),
             checked_row_anchor: None,
             checked_row_last_extend: None,
+            row_drag_origin: None,
             history: UndoHistory::default(),
         };
         // A model built with the footer already shown reserves its
@@ -237,6 +249,17 @@ impl GridState {
             | GridCommand::SetPageSizeOptions(_)
             | GridCommand::NotifyPageLoaded
             | GridCommand::SetTotalRowCount(_) => self.cmd_meta(cmd),
+
+            GridCommand::SetTreeData(_)
+            | GridCommand::ToggleRowExpanded(_)
+            | GridCommand::SetRowExpanded { .. }
+            | GridCommand::ExpandAll
+            | GridCommand::CollapseAll => self.cmd_tree(cmd),
+
+            GridCommand::MoveRow { .. }
+            | GridCommand::PreviewRowMove { .. }
+            | GridCommand::CommitRowMove
+            | GridCommand::CancelRowMove => self.cmd_row_move(cmd),
         }
     }
 
@@ -324,14 +347,14 @@ impl GridState {
     }
 
     /// Tri-state of the header checkbox: `Checked` when every row
-    /// currently passing the active filter (or every row, if
-    /// unfiltered) is checked, `Unchecked` when none are, otherwise
+    /// currently in scope (see `GridModel::display_scope`: the rows
+    /// passing the active filter, the rows the tree shows, or every row)
+    /// is checked, `Unchecked` when none are, otherwise
     /// `Indeterminate`.
     pub fn checkbox_header_state(&self) -> CheckboxTriState {
-        let total = if self.model.is_filter_applied() {
-            self.model.filtered_indices.len() as u64
-        } else {
-            self.model.data.row_count()
+        let total = match self.model.display_scope() {
+            Some(rows) => rows.len() as u64,
+            None => self.model.data.row_count(),
         };
         if total == 0 {
             return CheckboxTriState::Unchecked;
@@ -347,13 +370,12 @@ impl GridState {
     }
 
     /// Number of checked rows among those currently in scope: the rows
-    /// passing the active filter, or every row when unfiltered. Stale
+    /// passing the active filter or shown by the tree, or every row
+    /// otherwise. Stale
     /// physical ids left over from a shrunk dataset are ignored.
     pub fn checked_row_count(&self) -> u64 {
-        if self.model.is_filter_applied() {
-            self.model
-                .filtered_indices
-                .iter()
+        if let Some(rows) = self.model.display_scope() {
+            rows.iter()
                 .filter(|id| self.checked_rows.contains(id))
                 .count() as u64
         } else {
@@ -811,6 +833,7 @@ mod tests {
             decorator: None,
             cell_buttons: Vec::new(),
             cell_buttons_visible: None,
+            row_drag: false,
         }];
         // base64-like key + short label
         let mut row = RowRecord::new(0);
@@ -2264,6 +2287,7 @@ mod tests {
             decorator: None,
             cell_buttons: Vec::new(),
             cell_buttons_visible: None,
+            row_drag: false,
         }];
         let mut row = RowRecord::new(0);
         row.set("img", "photo.png");
@@ -2315,6 +2339,7 @@ mod tests {
             decorator: None,
             cell_buttons: Vec::new(),
             cell_buttons_visible: None,
+            row_drag: false,
         }];
         let mut row = RowRecord::new(0);
         row.set("v", "1234.5");
@@ -2366,6 +2391,7 @@ mod tests {
                 ButtonDef::new("delete", "Delete", ButtonStyle::Danger),
             ],
             cell_buttons_visible: None,
+            row_drag: false,
         }];
         let row = RowRecord::new(0);
         let model = GridModel::new(cols, vec![row], 30.0, 40.0);

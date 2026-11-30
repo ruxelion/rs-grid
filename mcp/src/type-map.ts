@@ -72,6 +72,15 @@ export const TYPE_TO_DOC_PATH: Record<string, string> = {
   contextmenuitem: "features/context-menu",
   builtinaction: "features/context-menu",
   locale: "features/localization",
+  expanddepth: "features/tree-data",
+  treestate: "features/tree-data",
+  treerowinfo: "features/tree-data",
+  treekey: "features/tree-data",
+  treeindex: "features/tree-data",
+  treetogglezone: "features/tree-data",
+  rowdroptarget: "features/row-drag",
+  rowdraghint: "features/row-drag",
+  rowdragzone: "features/row-drag",
 
   // Web / canvas
   gridcanvas: "api/grid-state",

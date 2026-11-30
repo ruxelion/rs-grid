@@ -58,10 +58,12 @@ impl GridState {
                 CommandOutput::None
             }
             GridCommand::ToggleAllFilteredChecked => {
-                let scope: Vec<u64> = if self.model.is_filter_applied() {
-                    self.model.filtered_indices.clone()
-                } else {
-                    (0..self.model.data.row_count()).collect()
+                // Visible rows only: the filtered rows, or the rows the
+                // tree currently shows (children under a collapsed parent
+                // are left alone).
+                let scope: Vec<u64> = match self.model.display_scope() {
+                    Some(rows) => rows.to_vec(),
+                    None => (0..self.model.data.row_count()).collect(),
                 };
                 if self.checkbox_header_state() == CheckboxTriState::Checked {
                     for id in &scope {

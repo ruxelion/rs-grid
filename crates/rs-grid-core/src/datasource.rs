@@ -49,6 +49,13 @@ pub trait DataSource: std::fmt::Debug {
             None => CellStatus::Absent,
         }
     }
+    /// Physical index of `row`'s parent, for hierarchical rows (tree
+    /// mode, see [`crate::tree`]). `None` (the default) makes the row a
+    /// root, so flat sources need not override this. A parent that is out
+    /// of range, the row itself, or part of a cycle is treated as `None`.
+    fn parent(&self, _row: u64) -> Option<u64> {
+        None
+    }
 }
 
 // ── VecDataSource
@@ -89,6 +96,10 @@ impl DataSource for VecDataSource {
         {
             record.set(col_key, value);
         }
+    }
+    fn parent(&self, row: u64) -> Option<u64> {
+        let row = usize::try_from(row).ok()?;
+        self.rows.get(row)?.parent
     }
 }
 

@@ -15,13 +15,14 @@ use std::{
 };
 
 use example_common::{
-    build_columns, build_model, build_row, build_vec_model,
-    class_map::resolve_classes, fmt_cols, fmt_rows,
+    build_columns, build_grouped_model, build_model, build_row,
+    build_vec_model, class_map::resolve_classes, fmt_cols, fmt_rows,
 };
 use leptos::prelude::*;
 use rs_grid_core::{
     column::ColumnDef,
-    model::{DataSourceMode, GridModel},
+    datasource::VecDataSource,
+    model::{DataSourceMode, GridModel, GridModelBuilder},
     page_cache::PageCacheDataSource,
     row::RowRecord,
 };
@@ -46,6 +47,68 @@ enum DataSourceKind {
     /// `simulate_page_cache_stream` below hand-drives it instead of
     /// `FetchConfig`'s real `window.fetch()` path.
     PageCache,
+    /// Hierarchical rows (tree mode): a fixed 3-level dataset, see
+    /// `build_tree_model`. Ignores the row/column count selects.
+    Tree,
+}
+
+/// Number of sites (level 0), warehouses per site (level 1) and items per
+/// warehouse (level 2) in the tree demo: 5 + 15 + 60 = 80 rows.
+const TREE_SITES: u64 = 5;
+const TREE_WAREHOUSES: u64 = 3;
+const TREE_ITEMS: u64 = 4;
+
+/// e2e-only: a 3-level tree (site → warehouse → item) for tree mode.
+/// Rows are stored depth-first, each one pointing at its parent's position
+/// through `RowRecord::set_parent`. Starts collapsed (only the 5 sites are
+/// visible); `tree.spec.ts` relies on that and on the default light theme
+/// geometry (row-number gutter 42px for 80 rows, `cell_padding` 12px,
+/// `tree_indent` 16px).
+fn build_tree_model() -> GridModel {
+    let columns = vec![
+        // Row drag handle (move rows, reparent by dropping inside).
+        ColumnDef::new("name", "Name", 260.0).with_row_drag(),
+        ColumnDef::new("kind", "Kind", 140.0),
+        ColumnDef::new("qty", "Quantity", 120.0),
+    ];
+    let mut rows = Vec::new();
+    let mut push = |name: String, kind: &str, qty: u64, parent: Option<u64>| {
+        let id = rows.len() as u64;
+        let mut r = RowRecord::new(id);
+        r.set("name", name)
+            .set("kind", kind)
+            .set("qty", qty.to_string())
+            .set_parent(parent);
+        rows.push(r);
+        id
+    };
+    for s in 0..TREE_SITES {
+        let site = push(format!("Site {}", s + 1), "Site", 0, None);
+        for w in 0..TREE_WAREHOUSES {
+            let wh = push(
+                format!("Warehouse {}.{}", s + 1, w + 1),
+                "Warehouse",
+                0,
+                Some(site),
+            );
+            for i in 0..TREE_ITEMS {
+                // Deterministic, non-monotonic quantities so sorting
+                // visibly reorders siblings.
+                let qty = (s * 37 + w * 11 + i * 7) % 50;
+                push(
+                    format!("Item {}.{}.{}", s + 1, w + 1, i + 1),
+                    "Item",
+                    qty,
+                    Some(wh),
+                );
+            }
+        }
+    }
+    GridModelBuilder::new(columns, Box::new(VecDataSource::new(rows)))
+        .row_height(40.0)
+        .header_height(60.0)
+        .tree_data(true)
+        .build()
 }
 
 /// Page size used by the `DataSourceKind::PageCache` demo.
@@ -186,9 +249,18 @@ fn App() -> impl IntoView {
     // e2e-only: last on_page_change value as `"<page>/<size>"` (page is
     // one-based), empty until the page first changes.
     let page_state = RwSignal::new(String::new());
+    // e2e-only: number of visible rows, refreshed on every tree command
+    // (`on_row_expansion_changed`). Empty outside the tree data source.
+    let tree_state = RwSignal::new(String::new());
+    // e2e-only: names of the visible rows in display order ("|"-joined),
+    // refreshed on every tree command and every row move.
+    let tree_rows = RwSignal::new(String::new());
     // e2e-only, manual QA: which DataSource backs the grid — see the
     // "data-source-select" control and DataSourceKind below.
     let data_source = RwSignal::new(DataSourceKind::Fn);
+    // Manual QA: "Group by department" button — rebuilds the grid as a
+    // tree of departments (see `example_common::build_grouped_model`).
+    let group_by_dept = RwSignal::new(false);
     // e2e-only: bumped once per model rebuild so a stale
     // simulate_page_cache_stream timer chain from a previous rebuild can
     // tell it's been superseded and stop — see that function's doc
@@ -232,6 +304,20 @@ fn App() -> impl IntoView {
                 style="position:absolute;width:1px;height:1px;overflow:hidden"
             >
                 {move || page_state.get()}
+            </span>
+            // e2e-only: visible row count in tree mode.
+            <span
+                data-testid="tree-state"
+                style="position:absolute;width:1px;height:1px;overflow:hidden"
+            >
+                {move || tree_state.get()}
+            </span>
+            // e2e-only: visible row names in display order (tree mode).
+            <span
+                data-testid="tree-rows"
+                style="position:absolute;width:1px;height:1px;overflow:hidden"
+            >
+                {move || tree_rows.get()}
             </span>
             <div class="fixture-header">
                 <h1 class="fixture-title">"rs-grid basic example"</h1>
@@ -330,6 +416,7 @@ fn App() -> impl IntoView {
                             data_source.set(match v.as_str() {
                                 "vec" => DataSourceKind::Vec,
                                 "pagecache" => DataSourceKind::PageCache,
+                                "tree" => DataSourceKind::Tree,
                                 _ => DataSourceKind::Fn,
                             });
                         }
@@ -343,7 +430,33 @@ fn App() -> impl IntoView {
                         <option value="pagecache">
                             "Data source: PageCache (simulated streaming)"
                         </option>
+                        // Not listed in the demo UI (the "Group by
+                        // department" button is the tree demo); kept,
+                        // hidden, as the fixed 3-level dataset that
+                        // `tree.spec.ts` selects by value.
+                        <option value="tree" hidden=true>
+                            "Data source: Tree (3 levels)"
+                        </option>
                     </select>
+                    // Manual QA / demo: groups the employees by department
+                    // (tree mode, one parent row per department). Ignores
+                    // the data-source select; the row-count select still
+                    // applies (capped, see `GROUPED_DEMO_MAX_ROWS`).
+                    <button
+                        data-testid="group-by-dept-toggle"
+                        style="white-space:nowrap; align-self:center;"
+                        on:click=move |_| {
+                            group_by_dept.update(|g| *g = !*g);
+                        }
+                    >
+                        {move || {
+                            if group_by_dept.get() {
+                                "Group by department: on"
+                            } else {
+                                "Group by department: off"
+                            }
+                        }}
+                    </button>
                 </div>
                 // e2e-only: toggles the row-selection checkbox column live.
                 // `position: absolute` (see fixture.css) takes it out of
@@ -451,27 +564,35 @@ fn App() -> impl IntoView {
                     stream_generation.set(my_gen);
 
                     let kind = data_source.get();
+                    let grouped = group_by_dept.get();
                     // Only Fn/Vec build the demo columns internally
                     // (build_model/build_vec_model each call
                     // build_columns themselves); PageCache needs its own
                     // handle to the column set to synthesize streamed
                     // rows later, so it's built once here and reused.
                     let page_cache_setup = match kind {
-                        DataSourceKind::PageCache => {
+                        DataSourceKind::PageCache if !grouped => {
                             let columns = build_columns(col_count.get());
                             let cache =
                                 PageCacheDataSource::new(PAGE_SIZE, PAGE_SIZE);
                             Some((columns, cache))
                         }
-                        DataSourceKind::Vec | DataSourceKind::Fn => None,
+                        DataSourceKind::Vec
+                        | DataSourceKind::Fn
+                        | DataSourceKind::Tree
+                        | DataSourceKind::PageCache => None,
                     };
-                    let mut model = match kind {
+                    let mut model = if grouped {
+                        build_grouped_model(row_count.get(), col_count.get())
+                    } else {
+                        match kind {
                         DataSourceKind::Vec => {
                             build_vec_model(row_count.get(), col_count.get())
                         }
                         DataSourceKind::Fn => {
                             build_model(row_count.get(), col_count.get())
                         }
+                        DataSourceKind::Tree => build_tree_model(),
                         DataSourceKind::PageCache => {
                             let (columns, cache) =
                                 page_cache_setup.clone().expect("set above");
@@ -484,6 +605,7 @@ fn App() -> impl IntoView {
                             m.mode = DataSourceMode::ServerSide;
                             m
                         }
+                        }
                     };
                     // e2e-only: row 10's "name" is required() but seeded
                     // empty, simulating data loaded already-invalid from
@@ -493,7 +615,14 @@ fn App() -> impl IntoView {
                     // values, so neither can produce this state). Row 0
                     // is left untouched — other specs (editing.spec.ts,
                     // this file's own edit-flow tests) dblclick it.
-                    model.set_cell(10, "name", String::new());
+                    if kind != DataSourceKind::Tree && !grouped {
+                        model.set_cell(10, "name", String::new());
+                    }
+                    let is_tree = kind == DataSourceKind::Tree || grouped;
+                    if !is_tree {
+                        tree_state.set(String::new());
+                        tree_rows.set(String::new());
+                    }
 
                     let on_mount = {
                         let gc_holder = gc_holder.clone();
@@ -529,6 +658,25 @@ fn App() -> impl IntoView {
                             gc.set_validation_tooltip_class(Some(
                                 "tooltip tooltip-open tooltip-error".to_string(),
                             ));
+                            if is_tree {
+                                let report = {
+                                    let gc = gc.clone();
+                                    move || {
+                                        let n = gc.visible_row_count();
+                                        tree_state.set(n.to_string());
+                                        let names: Vec<String> = (0..n)
+                                            .map(|r| {
+                                                gc.cell_at_logical(r, "name")
+                                                    .unwrap_or_default()
+                                            })
+                                            .collect();
+                                        tree_rows.set(names.join("|"));
+                                    }
+                                };
+                                report();
+                                gc.set_on_row_expansion_changed(report.clone());
+                                gc.set_on_rows_reordered(report);
+                            }
                             if let Some((columns, cache)) = page_cache_setup {
                                 simulate_page_cache_stream(
                                     gc.clone(),

@@ -28,7 +28,7 @@ drawing primitives.
 - `ScenePrimitive::Rect` — filled rectangle, optional stroke, optional rounded corners
 - `ScenePrimitive::Text` — clipped text, left/right alignment
 - `ScenePrimitive::Line` — line segment
-- `ScenePrimitive::Polygon` — filled convex polygon, optional rounded corners
+- `ScenePrimitive::Polygon` — filled simple polygon (convex or a concave outline), optional rounded corners
 
 ## Cell content rendering (`builder/cells.rs`)
 
@@ -140,6 +140,90 @@ buttons don't just render invisibly: they don't exist in the frame at
 all, so `SceneFrame::hit_button` (used by `rs-grid-web`'s click dispatch)
 correctly finds nothing there — no separate "disabled" click state to
 maintain.
+
+### Tree column prefix (`emit_tree_prefix`)
+
+When `model.tree.is_active()` and `ci == model.tree_column_index()`,
+`emit_cell` calls `emit_tree_prefix` right after computing the clip and
+before the format dispatch. It reserves `(depth + 1) × Theme::tree_indent`
+in front of the content: `depth` levels of indentation plus one chevron
+slot (`tree_indent` wide, after `cell_padding`). Every content branch
+(text, styled, image, image-text, progress bar, loading skeleton) is laid
+out in the returned `(content_x, content_w)` box instead of `(cx,
+col.width)`; overlays (selection, locked, invalid, decoration) and cell
+buttons still span the full cell. Leaves keep the empty slot so siblings
+align.
+
+- Rows with children get a line-icon chevron (› collapsed / ⌄ expanded,
+  `push_tree_chevron`) in the header icons' style: one concave "V" `Polygon`
+  (rounded corners give the round caps and tip), stroke =
+  one filter-glyph bar thick (`filter_glyph_bars`), long side ≈ ¾ of `header_filter_icon_size`, round ends, `tree_chevron_color` (defaults to
+  `header_filter_icon`). `PolygonPrimitive` has no clip, so the glyph is
+  skipped when its slot is not fully inside the cell's clip (same rule as
+  the checkbox's check mark).
+- **Reveal clip**: `SceneBuilder::row_reveal_under` (physical row →
+  physical ancestor, host-set while an expand slides the children in) makes
+  `build` clip such a row to below its ancestor's bottom edge
+  (`row_top_limit`): backgrounds are clamped, cells go through
+  `emit_cell_clipped` with that top, the grid line / checkbox / chevron are
+  skipped while the row is still partly under it, and the gutter number is
+  clipped the same way. Empty map = no change (`emit_cell` is the test-only
+  wrapper using `data_top`).
+- **Hover**: `SceneBuilder::hovered_tree_toggle: Option<u64>` (physical
+  row, host-set like `hovered_footer`). `build` draws, right before the
+  invalid-cell borders, a `header_menu_icon_btn_h` square (the header icons' button size) with the
+  header menu icon's hover tokens (`header_menu_icon_hover_bg` / `_radius`) at the matching
+  `TreeToggleZone`, then the chevron again on top — an icon button, like
+  the filter-row funnel. Skipped when the slot is partly clipped.
+- The **whole slot** (clipped to the visible cell) is registered as a
+  `TreeToggleZone { row, physical, x, y, width, height }` in
+  `SceneFrame::tree_zones` (`hit_tree_toggle`), the same pattern as
+  `ButtonZone`/`FooterZone`: `rs-grid-web` routes the click without
+  recomputing the layout. `tree_zones` is skipped by serde when empty, and
+  the Debug insta snapshots gained a `tree_zones: []` line.
+- Theme: `tree_indent` (22; the content starts `cell_padding / 2` after the chevron slot),
+  `tree_chevron_color` — `--rs-grid-tree-indent`,
+  `--rs-grid-tree-chevron-color` (the chevron has no size variable: it
+  follows `header_filter_icon_size`).
+
+### Row-drag handle and preview (`builder/row_drag.rs`)
+
+- **Handle**: in a `ColumnDef::row_drag` column, `emit_cell` first calls
+  `emit_row_drag_handle` (before the tree prefix): six dot `Rect`s (2 × 3,
+  `Theme::row_drag_dot_size`, pitch 2.5 × dot) centered in a
+  `Theme::row_drag_handle_width` slot after `cell_padding`; the content box
+  then starts at `cx + row_drag_handle_width` (and keeps its own padding).
+  Dots use `row_drag_handle_color`, or `row_drag_handle_disabled_color`
+  when `GridModel::can_move_rows()` is `false` (sort / filter active) — in
+  which case no `RowDragZone` is registered either.
+- **Zones**: `SceneFrame::row_drag_zones` / `hit_row_drag` — the whole
+  handle slot, clipped to the cell, same pattern as `TreeToggleZone`;
+  skipped by serde when empty (Debug snapshots gained a
+  `row_drag_zones: []` line).
+- **Preview**: `SceneBuilder::row_drag: Option<RowDragHint { row, target,
+  cursor_vx, cursor_vy }>` (host-set field, like `hovered_footer`, rather
+  than a new `build()` parameter). `emit_row_drag_preview` runs after the
+  footer, before the column-drag preview: the source row faded (gutter number
+  included) by `Theme::drag_source_wash()` (`bg` at alpha
+  `1 - row_drag_source_opacity`; the column-drag preview fades the dragged
+  column with the same wash) —
+  semi-transparent like AG Grid; `Before`/`After` → a `Line` (`row_drop_indicator`,
+  `row_drop_line_width`) at the row boundary, `After` placed below the
+  target's whole visible subtree and indented to the landing depth in tree
+  mode (`tree_col_x` + handle + padding + depth × `tree_indent`);
+  `Inside` → the target row drawn as selected (`selection_fill` over the
+  row + one 1px `selection_border` box around the whole row, up to the end of
+  the last column from the `cells` spans `build` passes in); plus a ghost
+  (`drag_ghost_*`) with the row's label from the tree column / handle
+  column. Lines carry no clip, so they are skipped outside the body band.
+- **Forbidden cue**: `RowDragHint::forbidden` (host-set from
+  `GridState::row_drop_forbidden`, the pointer is over one of the dragged
+  row's own descendants) outlines the ghost with `row_drop_forbidden` and
+  `row_drop_line_width`; the web layer also sets the `not-allowed` cursor.
+- Theme: `row_drag_handle_width` (20), `row_drag_dot_size` (2),
+  `row_drag_handle_color`, `row_drag_handle_disabled_color`,
+  `row_drop_indicator`, `row_drop_line_width` (2), `row_drop_forbidden` —
+  `--rs-grid-row-drag-*` / `--rs-grid-row-drop-*`.
 
 ### Column separators (data rows)
 

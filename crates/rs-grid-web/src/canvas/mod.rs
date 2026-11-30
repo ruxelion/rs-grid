@@ -12,6 +12,7 @@ mod footer;
 mod hittest;
 mod keyboard;
 mod quick_filter;
+mod row_drag;
 mod scroll;
 mod search;
 mod tooltip;
@@ -130,6 +131,21 @@ struct Inner {
     /// Optional callback fired after every command that mutates
     /// `checked_rows` (row checkbox toggle, header select-all/deselect-all).
     on_checked_rows_changed: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Optional callback fired after every tree command (expand,
+    /// collapse, expand/collapse all, tree mode on/off).
+    on_row_expansion_changed: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Optional callback fired whenever rows were moved (row drag, undo,
+    /// redo of a move).
+    on_rows_reordered: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Residual vertical offsets (physical row → px) of rows sliding into
+    /// place after a row-drag move; decays each frame.
+    row_anim: RefCell<std::collections::HashMap<u64, f64>>,
+    /// Hover-background opacity of the icon buttons (header menu, filter
+    /// row funnel, tree chevron): eases to 1 while hovered and back to 0
+    /// after, so the highlight fades instead of snapping.
+    hover_anim: RefCell<
+        std::collections::HashMap<rs_grid_scene::builder::HoverKey, f64>,
+    >,
     /// Optional callback fired after every command that changes the
     /// active sort (header click, context-menu sort actions).
     on_sort_changed: RefCell<Option<Rc<dyn Fn()>>>,
@@ -202,6 +218,12 @@ enum ActiveDrag {
     HThumb(HThumbDrag),
     Cell,
     Row,
+    /// Moving a row by its drag handle (`ColumnDef::row_drag`). `row` is
+    /// the physical index; the live drop target lives in the scene
+    /// builder's `row_drag` hint.
+    RowMove {
+        row: u64,
+    },
     /// Single click on column header — deferred sort on mouseup,
     /// upgrades to `ColumnDrag` if mouse moves > 5 px.
     ColClick {
@@ -397,6 +419,10 @@ impl GridCanvas {
             on_columns_changed: RefCell::new(None),
             on_selection_changed: RefCell::new(None),
             on_checked_rows_changed: RefCell::new(None),
+            on_row_expansion_changed: RefCell::new(None),
+            on_rows_reordered: RefCell::new(None),
+            row_anim: RefCell::new(Default::default()),
+            hover_anim: RefCell::new(Default::default()),
             on_sort_changed: RefCell::new(None),
             on_page_change: RefCell::new(None),
             on_validation_error: RefCell::new(None),
@@ -458,6 +484,8 @@ impl GridCanvas {
         // Apply one frame of scroll momentum (dispatches ScrollBy
         // internally); returns true while still decelerating.
         let momentum = self.step_scroll_momentum();
+        // Slide rows that were moved by a row drag toward their slots.
+        let row_anim = self.step_row_animation() | self.step_hover_animation();
         let state = self.0.state.borrow();
         let hint = self.column_drag_hint();
         let flash = self.compute_flash_hint();
@@ -475,7 +503,7 @@ impl GridCanvas {
         // Retain the frame so button zones can be hit-tested
         // on the next mousedown.
         *self.0.last_frame.borrow_mut() = Some(frame);
-        if flash.is_some() || drag_anim || momentum {
+        if flash.is_some() || drag_anim || momentum || row_anim {
             self.render();
         }
     }
@@ -726,6 +754,82 @@ impl GridCanvas {
             .sort
             .as_ref()
             .map(|s| (s.col_key.clone(), s.dir.clone()))
+    }
+
+    /// Turn hierarchical rows (tree mode) on or off. Rows are linked
+    /// through `DataSource::parent` (e.g. `RowRecord::set_parent` for a
+    /// `VecDataSource`); usually configured up front with
+    /// `GridModelBuilder::tree_data(true)`. Client-side models only.
+    pub fn set_tree_data(&self, enabled: bool) {
+        self.dispatch(GridCommand::SetTreeData(enabled));
+    }
+
+    /// Expand or collapse a tree row. `physical_row` is the data source
+    /// index, which does not move when rows are sorted, filtered or
+    /// collapsed.
+    pub fn set_row_expanded(&self, physical_row: u64, expanded: bool) {
+        self.dispatch(GridCommand::SetRowExpanded {
+            row: physical_row,
+            expanded,
+        });
+    }
+
+    /// Toggle a tree row (see [`GridCanvas::set_row_expanded`]).
+    pub fn toggle_row_expanded(&self, physical_row: u64) {
+        self.dispatch(GridCommand::ToggleRowExpanded(physical_row));
+    }
+
+    /// Expand every tree row.
+    pub fn expand_all(&self) {
+        self.dispatch(GridCommand::ExpandAll);
+    }
+
+    /// Collapse every tree row (only the roots stay visible).
+    pub fn collapse_all(&self) {
+        self.dispatch(GridCommand::CollapseAll);
+    }
+
+    /// Whether a tree row (physical index) is expanded. Always `false`
+    /// outside tree mode.
+    pub fn is_row_expanded(&self, physical_row: u64) -> bool {
+        let s = self.0.state.borrow();
+        s.model.tree.is_active() && s.model.tree.is_expanded(physical_row)
+    }
+
+    /// Move a row (physical index) — what dropping a row-drag handle
+    /// does. No-op while moves are disabled (active sort or filter).
+    pub fn move_row(
+        &self,
+        physical_row: u64,
+        target: rs_grid_core::row_move::RowDropTarget,
+    ) {
+        self.dispatch(GridCommand::MoveRow {
+            row: physical_row,
+            target,
+        });
+    }
+
+    /// Physical rows in the order the user arranged them by row drag
+    /// (natural order `0..n` until the first move). Persist this from
+    /// [`GridCanvas::set_on_rows_reordered`].
+    pub fn row_order(&self) -> Vec<u64> {
+        let s = self.0.state.borrow();
+        match s.model.manual_order() {
+            Some(order) => order.to_vec(),
+            None => (0..s.model.data.row_count()).collect(),
+        }
+    }
+
+    /// Parent of a physical row as currently arranged: the parent set by
+    /// a row drag in tree mode, else `DataSource::parent`.
+    pub fn row_parent(&self, physical_row: u64) -> Option<u64> {
+        self.0.state.borrow().model.effective_parent(physical_row)
+    }
+
+    /// Number of rows currently displayed (after filter and, in tree mode,
+    /// collapsed rows removed). Ignores pagination.
+    pub fn visible_row_count(&self) -> u64 {
+        self.0.state.borrow().model.display_row_count()
     }
 
     /// Show or hide the row-selection checkbox column.

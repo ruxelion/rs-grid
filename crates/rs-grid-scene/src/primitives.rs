@@ -141,7 +141,8 @@ pub struct LinePrimitive {
     pub width: f64,
 }
 
-/// A filled convex polygon with optional rounded corners.
+/// A filled simple polygon (convex, or a concave outline such as the tree
+/// chevron's "V") with optional rounded corners.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct PolygonPrimitive {

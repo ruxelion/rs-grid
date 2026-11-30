@@ -11,6 +11,10 @@ pub struct RowRecord {
     pub id: u64,
     /// Cell values keyed by column key.
     pub cells: HashMap<String, CellValue>,
+    /// Physical index (position in the backing `Vec`) of this row's
+    /// parent, for hierarchical rows — see [`crate::tree`]. `None` for a
+    /// root or a flat row set.
+    pub parent: Option<u64>,
 }
 
 impl RowRecord {
@@ -19,7 +23,15 @@ impl RowRecord {
         Self {
             id,
             cells: HashMap::new(),
+            parent: None,
         }
+    }
+
+    /// Set the parent row (physical index in the backing `Vec`, `None`
+    /// for a root) and return `self` for chaining.
+    pub fn set_parent(&mut self, parent: Option<u64>) -> &mut Self {
+        self.parent = parent;
+        self
     }
 
     /// Insert or update a cell value and return `self` for

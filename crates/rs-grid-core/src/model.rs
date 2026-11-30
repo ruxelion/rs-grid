@@ -10,7 +10,9 @@ use crate::{
         DEFAULT_PAGE_SIZE_OPTIONS, FooterLabels,
     },
     row::RowRecord,
+    row_move::{ResolvedMove, RowDropTarget},
     sort::SortDir,
+    tree::{ExpandDepth, TreeRowInfo, TreeState},
     validation::InvalidEditMode,
 };
 
@@ -273,6 +275,21 @@ pub struct GridModel {
     pub page_size_options: Vec<u64>,
     /// Localized footer text templates (pushed by the host).
     pub footer_labels: FooterLabels,
+    /// Hierarchical rows ("tree data"): configuration and the cached
+    /// display list. Off by default. Rebuilt by [`Self::rebuild_tree`]
+    /// whenever the data, sort, filter or expansion state changes — go
+    /// through `GridCommand`s rather than mutating it directly.
+    pub tree: TreeState,
+    /// Order of the physical rows arranged by row drag (see
+    /// [`crate::row_move`]). Empty = natural order; materialized on the
+    /// first move. Sort and filter apply on top of it.
+    manual_order: Vec<u64>,
+    /// Parent links set by dragging rows in tree mode, overriding
+    /// `DataSource::parent` (`None` value = made a root).
+    parent_overrides: HashMap<u64, Option<u64>>,
+    /// Bumped on every change of `manual_order` / `parent_overrides`
+    /// (moves, undo, redo), so hosts can tell when to persist.
+    row_order_version: u64,
 }
 
 impl GridModel {
@@ -344,6 +361,10 @@ impl GridModel {
             page_size: DEFAULT_PAGE_SIZE,
             page_size_options: DEFAULT_PAGE_SIZE_OPTIONS.to_vec(),
             footer_labels: FooterLabels::default(),
+            tree: TreeState::default(),
+            manual_order: Vec::new(),
+            parent_overrides: HashMap::new(),
+            row_order_version: 0,
         }
     }
 
@@ -503,6 +524,14 @@ impl GridModel {
     /// (e.g. the dataset was shrunk while a command was in flight), the
     /// index is returned unchanged rather than panicking.
     pub fn logical_to_physical(&self, logical: u64) -> u64 {
+        if self.tree.is_active() {
+            return self
+                .tree
+                .rows()
+                .get(logical as usize)
+                .copied()
+                .unwrap_or(logical);
+        }
         if self.is_filter_applied() {
             return self
                 .filtered_indices
@@ -510,19 +539,207 @@ impl GridModel {
                 .copied()
                 .unwrap_or(logical);
         }
-        if self.sort_order.is_empty() {
-            logical
+        self.base_order()
+            .get(logical as usize)
+            .copied()
+            .unwrap_or(logical)
+    }
+
+    /// Display order of every physical row before filtering: the sort
+    /// order when sorted, else the manual (row-drag) order, else empty
+    /// (natural order).
+    fn base_order(&self) -> &[u64] {
+        if !self.sort_order.is_empty() {
+            &self.sort_order
+        } else if self.manual_order.len() as u64 == self.data.row_count() {
+            &self.manual_order
         } else {
-            self.sort_order
-                .get(logical as usize)
-                .copied()
-                .unwrap_or(logical)
+            &[]
+        }
+    }
+
+    /// The order rows were arranged in by row drag (physical indices),
+    /// `None` while it is still the natural order. Persist it from the
+    /// web layer's `on_rows_reordered` callback.
+    pub fn manual_order(&self) -> Option<&[u64]> {
+        (!self.manual_order.is_empty()
+            && self.manual_order.len() as u64 == self.data.row_count())
+        .then_some(self.manual_order.as_slice())
+    }
+
+    /// Parent of a physical row: the link set by a row drag in tree mode
+    /// if any, else `DataSource::parent`.
+    pub fn effective_parent(&self, row: u64) -> Option<u64> {
+        match self.parent_overrides.get(&row) {
+            Some(p) => *p,
+            None => self.data.parent(row),
+        }
+    }
+
+    /// Current `(position in the order, parent override)` of a row, in the
+    /// same terms as a [`ResolvedMove`] — what a move away from here has to
+    /// restore.
+    pub(crate) fn current_row_move_state(&self, row: u64) -> ResolvedMove {
+        let index = match self.manual_order() {
+            Some(o) => o.iter().position(|&r| r == row).unwrap_or(0),
+            None => row as usize,
+        };
+        ResolvedMove {
+            index,
+            parent_override: self.parent_overrides.get(&row).copied(),
+        }
+    }
+
+    /// Mark the row arrangement as changed (a drag was committed).
+    pub(crate) fn bump_row_order_version(&mut self) {
+        self.row_order_version += 1;
+    }
+
+    /// Counter bumped whenever rows are moved (including undo / redo).
+    pub fn row_order_version(&self) -> u64 {
+        self.row_order_version
+    }
+
+    /// Whether rows can be moved right now: client-side model within
+    /// [`Self::MAX_CLIENT_SORT_ROWS`], no active sort and no active filter
+    /// (the displayed order must be the rows' own order).
+    pub fn can_move_rows(&self) -> bool {
+        self.mode == DataSourceMode::ClientSide
+            && self.data.row_count() <= Self::MAX_CLIENT_SORT_ROWS
+            && self.sort_order.is_empty()
+            && self.filters.is_empty()
+            && self.value_filters.is_empty()
+    }
+
+    /// Index of the first column showing the row-drag handle
+    /// ([`ColumnDef::row_drag`]), `None` when no column does.
+    pub fn row_drag_column_index(&self) -> Option<usize> {
+        self.columns.iter().position(|c| c.row_drag)
+    }
+
+    /// Display index of a physical row, `None` when it is not displayed
+    /// (filtered out, or hidden under a collapsed tree row). O(1) in tree
+    /// mode or natural order, O(n) otherwise.
+    pub fn display_index_of(&self, physical: u64) -> Option<u64> {
+        if self.tree.is_active() {
+            return self.tree.display_index(physical);
+        }
+        let order: &[u64] = if self.is_filter_applied() {
+            &self.filtered_indices
+        } else {
+            self.base_order()
+        };
+        if order.is_empty() && !self.is_filter_applied() {
+            return (physical < self.data.row_count()).then_some(physical);
+        }
+        order.iter().position(|&r| r == physical).map(|i| i as u64)
+    }
+
+    /// Work out where `row` lands for `target`, `None` when the drop is
+    /// invalid (unknown rows, onto itself, into its own subtree, `Inside`
+    /// outside tree mode) or would change nothing.
+    pub(crate) fn resolve_row_move(
+        &self,
+        row: u64,
+        target: RowDropTarget,
+    ) -> Option<ResolvedMove> {
+        let n = self.data.row_count();
+        let t = target.target();
+        if row >= n || t >= n || t == row {
+            return None;
+        }
+        let tree = self.tree.is_active();
+        if tree {
+            // Never drop a row into its own subtree.
+            let mut cur = Some(t);
+            while let Some(r) = cur {
+                if r == row {
+                    return None;
+                }
+                cur = self.tree.parent(r);
+            }
+        } else if matches!(target, RowDropTarget::Inside(_)) {
+            return None;
+        }
+
+        let full: Vec<u64> = match self.manual_order() {
+            Some(o) => o.to_vec(),
+            None => (0..n).collect(),
+        };
+        let old_index = full.iter().position(|&r| r == row)?;
+        let rest: Vec<u64> = full.into_iter().filter(|&r| r != row).collect();
+        let pos = |x: u64| rest.iter().position(|&r| r == x);
+
+        let (index, new_parent) = match target {
+            RowDropTarget::Before(t) => (pos(t)?, self.tree.parent(t)),
+            RowDropTarget::After(t) => (pos(t)? + 1, self.tree.parent(t)),
+            RowDropTarget::Inside(t) => {
+                let first_child =
+                    self.tree.children(t).iter().copied().find(|&c| c != row);
+                let index = match first_child {
+                    Some(c) => pos(c)?,
+                    None => pos(t)? + 1,
+                };
+                (index, Some(t))
+            }
+        };
+        let current_override = self.parent_overrides.get(&row).copied();
+        let parent_override = if !tree {
+            current_override
+        } else if new_parent == self.data.parent(row) {
+            None
+        } else {
+            Some(new_parent)
+        };
+        if index == old_index && parent_override == current_override {
+            return None;
+        }
+        Some(ResolvedMove {
+            index,
+            parent_override,
+        })
+    }
+
+    /// Move `row` to `index` of the manual order (counted with the row
+    /// removed) and set its parent override, then rebuild the display.
+    /// Returns the previous `(index, override)`, which reverses the move
+    /// when applied the same way (undo / redo).
+    pub(crate) fn apply_row_move(
+        &mut self,
+        row: u64,
+        mv: ResolvedMove,
+    ) -> ResolvedMove {
+        let n = self.data.row_count();
+        if self.manual_order.len() as u64 != n {
+            self.manual_order = (0..n).collect();
+        }
+        let old_index = self
+            .manual_order
+            .iter()
+            .position(|&r| r == row)
+            .expect("row checked against row_count");
+        self.manual_order.remove(old_index);
+        let index = mv.index.min(self.manual_order.len());
+        self.manual_order.insert(index, row);
+        let old_override = match mv.parent_override {
+            Some(p) => self.parent_overrides.insert(row, p),
+            None => self.parent_overrides.remove(&row),
+        };
+        self.row_order_version += 1;
+        // Rebuild the filter (if any) and the tree from the new order /
+        // parents.
+        self.apply_filter();
+        ResolvedMove {
+            index: old_index,
+            parent_override: old_override,
         }
     }
 
     /// Number of rows currently visible (respects active filters).
     pub fn display_row_count(&self) -> u64 {
-        if self.is_filter_applied() {
+        if self.tree.is_active() {
+            self.tree.rows().len() as u64
+        } else if self.is_filter_applied() {
             self.filtered_indices.len() as u64
         } else {
             self.data.row_count()
@@ -550,8 +767,88 @@ impl GridModel {
     /// than 1 000 000 rows.
     pub fn apply_filter(&mut self) {
         self.recompute_filter();
+        self.rebuild_tree();
         // The row set may have shrunk below the current page.
         self.clamp_page();
+    }
+
+    /// Physical rows currently displayed, in display order, when that set
+    /// is narrower than "every row in the data source": the tree's visible
+    /// rows in tree mode, the filtered rows when a filter is applied.
+    /// `None` means every row is in scope (`0..data.row_count()`).
+    ///
+    /// Scope of the header checkbox and of `ToggleAllFilteredChecked`.
+    pub fn display_scope(&self) -> Option<&[u64]> {
+        if self.tree.is_active() {
+            Some(self.tree.rows())
+        } else if self.is_filter_applied() {
+            Some(&self.filtered_indices)
+        } else {
+            None
+        }
+    }
+
+    /// Rebuild the tree's display list from the data source's parent
+    /// links, the active sort (applied within each level) and the active
+    /// filter. Tree mode only takes effect for client-side models within
+    /// [`Self::MAX_CLIENT_SORT_ROWS`]; otherwise the grid stays flat.
+    /// Called by [`Self::apply_filter`], which every sort and filter
+    /// change goes through.
+    pub fn rebuild_tree(&mut self) {
+        let n = self.data.row_count();
+        if !self.tree.enabled
+            || self.mode != DataSourceMode::ClientSide
+            || n > Self::MAX_CLIENT_SORT_ROWS
+        {
+            self.tree.deactivate();
+            return;
+        }
+        let matches = if self.is_filter_applied() {
+            Some(self.filtered_indices.as_slice())
+        } else {
+            None
+        };
+        let data = &self.data;
+        let overrides = &self.parent_overrides;
+        let order: &[u64] = if !self.sort_order.is_empty() {
+            &self.sort_order
+        } else {
+            &self.manual_order
+        };
+        self.tree.rebuild(
+            n,
+            |r| match overrides.get(&r) {
+                Some(p) => *p,
+                None => data.parent(r),
+            },
+            order,
+            matches,
+        );
+    }
+
+    /// Index of the column that carries the tree's indentation and
+    /// chevron, `None` when tree mode is not active. Falls back to the
+    /// first column when [`TreeState::column`] is unset or unknown.
+    pub fn tree_column_index(&self) -> Option<usize> {
+        if !self.tree.is_active() || self.columns.is_empty() {
+            return None;
+        }
+        let found = self
+            .tree
+            .column
+            .as_deref()
+            .and_then(|key| self.columns.iter().position(|c| c.key == key));
+        Some(found.unwrap_or(0))
+    }
+
+    /// Tree info (depth, children, expansion) for a display row, `None`
+    /// when tree mode is not active or the row is out of range.
+    pub fn tree_row_info(&self, logical: u64) -> Option<TreeRowInfo> {
+        if !self.tree.is_active() {
+            return None;
+        }
+        let physical = *self.tree.rows().get(logical as usize)?;
+        Some(self.tree.row_info(physical))
     }
 
     fn recompute_filter(&mut self) {
@@ -599,12 +896,9 @@ impl GridModel {
                 .collect();
         let count = n as usize;
         let mut result = Vec::with_capacity(count);
+        let order = self.base_order();
         for i in 0..count {
-            let physical = if self.sort_order.is_empty() {
-                i as u64
-            } else {
-                self.sort_order[i]
-            };
+            let physical = order.get(i).copied().unwrap_or(i as u64);
             let passes =
                 active.iter().all(|(col_key, condition, numeric, fmt)| {
                     let cell = self
@@ -732,7 +1026,7 @@ impl GridModel {
         };
 
         if cache_hit {
-            let mut indices: Vec<u64> = (0..n).collect();
+            let mut indices = self.unsorted_order();
             let asc = *dir == SortDir::Asc;
             match &self.sort_key_cache {
                 SortKeyCache::Numeric { keys, .. } => {
@@ -800,7 +1094,7 @@ impl GridModel {
         }
 
         if all_numeric {
-            let mut indices: Vec<u64> = (0..n).collect();
+            let mut indices = self.unsorted_order();
             radix_sort_f64_indices(&mut indices, &fkeys, *dir == SortDir::Asc);
             self.sort_order = indices;
             self.sort_key_cache = SortKeyCache::Numeric {
@@ -834,7 +1128,7 @@ impl GridModel {
             }
         }
 
-        let mut indices: Vec<u64> = (0..n).collect();
+        let mut indices = self.unsorted_order();
         let rev = *dir == SortDir::Desc;
         indices.sort_unstable_by(|&a, &b| {
             let cmp = cmp_mixed(&keys[a as usize], &keys[b as usize]);
@@ -847,6 +1141,15 @@ impl GridModel {
             keys,
         };
         true
+    }
+
+    /// Starting point of a sort: the manual (row-drag) order when there is
+    /// one, so a stable sort keeps it for ties, else the natural order.
+    fn unsorted_order(&self) -> Vec<u64> {
+        match self.manual_order() {
+            Some(o) => o.to_vec(),
+            None => (0..self.data.row_count()).collect(),
+        }
     }
 
     /// Invalidate the sort key cache (e.g. after a cell
@@ -1039,6 +1342,9 @@ pub struct GridModelBuilder {
     pagination_enabled: bool,
     page_size: u64,
     page_size_options: Vec<u64>,
+    tree_data: bool,
+    tree_column: Option<String>,
+    default_expanded_depth: ExpandDepth,
 }
 
 impl GridModelBuilder {
@@ -1069,7 +1375,32 @@ impl GridModelBuilder {
             pagination_enabled: false,
             page_size: DEFAULT_PAGE_SIZE,
             page_size_options: DEFAULT_PAGE_SIZE_OPTIONS.to_vec(),
+            tree_data: false,
+            tree_column: None,
+            default_expanded_depth: ExpandDepth::None,
         }
+    }
+
+    /// Enable hierarchical rows: rows are linked through
+    /// [`DataSource::parent`] and shown as an expandable tree (see
+    /// [`crate::tree`]). Client-side models only. Defaults to `false`.
+    pub fn tree_data(mut self, v: bool) -> Self {
+        self.tree_data = v;
+        self
+    }
+
+    /// Key of the column that carries the tree's indentation and chevron.
+    /// Defaults to the first column.
+    pub fn tree_column(mut self, key: impl Into<String>) -> Self {
+        self.tree_column = Some(key.into());
+        self
+    }
+
+    /// How many tree levels start expanded. Defaults to
+    /// [`ExpandDepth::None`] (only the roots are visible).
+    pub fn default_expanded_depth(mut self, depth: ExpandDepth) -> Self {
+        self.default_expanded_depth = depth;
+        self
     }
 
     /// Set the data row height in logical pixels.
@@ -1216,6 +1547,10 @@ impl GridModelBuilder {
         model.pagination_enabled = self.pagination_enabled;
         model.page_size = self.page_size;
         model.page_size_options = self.page_size_options;
+        model.tree.enabled = self.tree_data;
+        model.tree.column = self.tree_column;
+        model.tree.default_depth = self.default_expanded_depth;
+        model.rebuild_tree();
         model
     }
 }
@@ -2266,6 +2601,7 @@ mod tests {
             decorator: None,
             cell_buttons: Vec::new(),
             cell_buttons_visible: None,
+            row_drag: false,
         }];
         let values = ["us 3", "fr 1", "de 2"];
         let rows: Vec<RowRecord> = values
@@ -2313,6 +2649,7 @@ mod tests {
             decorator: None,
             cell_buttons: Vec::new(),
             cell_buttons_visible: None,
+            row_drag: false,
         }];
         // Mix of numeric and string labels → mixed sort path
         let values = ["us France", "fr 1", "de Allemagne"];

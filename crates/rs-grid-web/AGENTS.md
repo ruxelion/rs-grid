@@ -735,6 +735,91 @@ stores the cell set; `compute_flash_hint` (`canvas/animation.rs`) clones it
 into `FlashHint` each frame, and `rs-grid-scene`'s `emit_cell` checks
 membership directly instead of reusing the selection highlight.
 
+## Tree data (hierarchical rows)
+
+The core owns the logic (see `rs-grid-core/AGENTS.md` → *Tree data*); this
+crate only routes input:
+
+- **Chevron click** (`events.rs` mousedown, after the cell-button zones):
+  `hit_tree_toggle` reads `SceneFrame::tree_zones` from the last frame; a hit
+  dispatches `SelectCell` (so the keyboard continues from that cell) then
+  `ToggleRowExpanded(physical)`, and starts no drag. The hover cursor is
+  `pointer` over a zone. A dblclick on a zone returns before `StartEdit`
+  (it is two toggles, not an edit request).
+- **Keyboard** (`keyboard.rs`): unmodified Arrow Right / Arrow Left / Enter
+  first ask `GridState::tree_key_command(TreeKey::…)`; when it returns a
+  command it is dispatched and the key is consumed, otherwise the key falls
+  through to its usual handling (Arrow Right on a leaf still moves right).
+- **API**: `set_tree_data`, `set_row_expanded`, `toggle_row_expanded`,
+  `expand_all`, `collapse_all`, `is_row_expanded`, `visible_row_count`, and
+  the `set_on_row_expansion_changed` callback. The framework wrappers need no
+  prop: tree mode is configured on the `GridModel`
+  (`GridModelBuilder::tree_data`) and the handle from `on_mount` exposes the
+  rest.
+- Theme: `--rs-grid-tree-indent`, `--rs-grid-tree-chevron-color` (see *CSS theme*).
+
+## Row drag (move rows, `canvas/row_drag.rs`)
+
+Managed row dragging; semantics in `rs-grid-core` (*Row drag*), drawing in
+`rs-grid-scene` (*Row-drag handle and preview*).
+
+- **Start**: `attach_mousedown`, right after the cell-button zones and
+  before the tree chevron: `hit_row_drag` (last frame's `row_drag_zones`) →
+  `start_row_drag` sets `ActiveDrag::RowMove { row }` (physical) and the
+  builder's `row_drag` hint. No selection is made. Hover cursor: `grab`
+  over a handle, `grabbing` while dragging.
+- **Move**: `update_row_drag` asks `GridState::row_drop_target(row, vy)`
+  (and `row_drop_forbidden`) and only updates the builder's `row_drag` hint:
+  **nothing moves until release**. The scene shows the dimmed row, the ghost,
+  and the drop line on the landing boundary (`Before` / `After`) or the
+  target row drawn as selected (`Inside`). Edge auto-scroll reuses the cell-drag interval
+  (`update_cell_drag_scroll(.., horizontal: false)`); `step_cell_drag_scroll`
+  handles both `Cell` and `RowMove` and recomputes the drop target after
+  each scroll step.
+- **Drop**: mouseup → one `MoveRow { row, target }` (one undo entry; the
+  dispatch hook slides the rows into place). **Escape** during the drag
+  (`keyboard.rs`, before every other key) clears the hint, nothing moves.
+  (`PreviewRowMove` / `CommitRowMove` / `CancelRowMove` stay available in
+  the core for hosts that want a live preview.)
+- **API**: `move_row`, `row_order()` (physical rows in the arranged order),
+  `row_parent()` (effective parent in tree mode) and the
+  `set_on_rows_reordered` callback, fired when
+  `GridModel::row_order_version()` changed across a dispatch (so `MoveRow`
+  and undo / redo of a move). Wrappers need no prop: the handle is a
+  `ColumnDef` flag and the rest is on the `on_mount` handle.
+
+## Row slide animation (`row_anim`)
+
+Commands that reorder or reveal / hide rows — `ToggleRowExpanded`,
+`SetRowExpanded`, `ExpandAll`, `CollapseAll`, `MoveRow`, `PreviewRowMove`,
+`CancelRowMove`, `Undo`, `Redo` — are wrapped in `dispatch_with_output`:
+`visible_row_snapshot()` (physical, display) of the rows around the
+viewport before, `start_row_slide()` after. Each row whose display index
+changed gets a residual y offset (old slot − new slot) in
+`GridCanvas.row_anim`; rows that just appeared (children of an expanded row)
+slide down as one block from under their nearest previously-visible ancestor
+(offset = −(number of revealed rows) × row height, the same as the rows below
+them, so nothing overlaps) and are listed in `SceneBuilder::row_reveal_under`
+(child → ancestor), which clips them to below that ancestor so they never
+paint over it; entries are dropped as their offsets settle. `step_row_animation`
+(called from `render_immediate`) decays the offsets with
+`Theme::drag_anim_alpha` (same smoothing as the column drag) and hands them
+to `SceneBuilder::row_y_offsets`. Rows that disappear (collapse) are not
+animated out — the remaining rows slide up. Gutter numbers and the
+selection wash ride along with their rows; grid lines stay on their slots.
+
+## Icon-button hover fade (`hover_anim`)
+
+The hover background of the header "⋮" menu button, the filter-row funnel and
+the tree chevron fades in / out instead of snapping. `step_hover_animation`
+(`render_immediate`, next to the row slide) eases a per-button opacity toward
+1 for the currently hovered buttons (`hovered_menu_col`,
+`hovered_filter_row_icon_col`, `SceneBuilder::hovered_tree_toggle`) and toward
+0 for the rest, using `Theme::drag_anim_alpha`, and writes the map to
+`SceneBuilder::hover_fade` (`HoverKey::{Menu, FilterIcon, Tree}`). The scene
+scales the hover color's alpha by it; an empty map keeps the plain
+hovered / not hovered behaviour. The footer buttons are not covered.
+
 ## Public callbacks
 
 Callbacks fired during `dispatch()` after `GridState::apply()` returns:
@@ -748,6 +833,8 @@ Callbacks fired during `dispatch()` after `GridState::apply()` returns:
 | `set_on_cell_button_click` | User clicked a `ColumnDef.cell_buttons[i]` |
 | `set_on_checked_rows_changed` | `ToggleRowChecked`, `ExtendRowChecked`, `ToggleAllFilteredChecked` (row-selection checkbox column) |
 | `set_on_sort_changed` | `ToggleSort` (header click), `SetSort`, `ClearSort` — read `sort_state()`. With `DataSourceMode::ServerSide` the indicator follows the click but rows are not reordered: the host re-queries its backend |
+| `set_on_row_expansion_changed` | Tree commands: `ToggleRowExpanded`, `SetRowExpanded`, `ExpandAll`, `CollapseAll`, `SetTreeData` — read `is_row_expanded()` / `visible_row_count()` |
+| `set_on_rows_reordered` | Rows were moved: `MoveRow` (row-drag drop), or `Undo`/`Redo` of one (detected via `row_order_version`) — read `row_order()` / `row_parent()` |
 | `set_on_page_change` | The current page or the page size changed — `(zero_based_page, rows_per_page)`. Compares a before/after snapshot, so it covers footer clicks, `SetPage`/`SetPageSize`, arrow-key navigation past a page edge and a filter shrinking the row set |
 
 **Re-entrancy**: callbacks fire *after* the dispatch path has released its
@@ -782,7 +869,12 @@ has no fill, only a border/text color) and the shared geometry vars
 `--rs-grid-cell-btn-{radius,padding-y,padding-x,gap,margin-r}`. In the
 `light` theme these match DaisyUI's own semantic colors 1:1 (see
 `examples/example-common/src/class_map_data.rs`); `dark`/`dimmed` match
-DaisyUI's built-in `dark`/`dim` themes the same way.
+DaisyUI's built-in `dark`/`dim` themes the same way. Tree data adds
+`--rs-grid-tree-indent` (indent per level = chevron slot width),
+and `--rs-grid-tree-chevron-color`. Row drag
+adds `--rs-grid-row-drag-handle-width`, `--rs-grid-row-drag-dot-size`,
+`--rs-grid-row-drag-handle-color`, `--rs-grid-row-drag-handle-disabled-color`,
+`--rs-grid-row-drop-indicator` and `--rs-grid-row-drop-line-width`.
 
 ### Inline editor overlay variables
 

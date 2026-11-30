@@ -19,6 +19,8 @@ It must remain testable with standard native `cargo test`.
 | `scrollbar` | Scrollbar state (geometry, dragging) |
 | `validation` | `ValidationRule` (declarative per-column rules) and `InvalidEditMode` (revert vs. block policy) |
 | `filter` | `FilterOp`/`FilterCondition` — per-column filter operators and conditions |
+| `row_move` | Row drag: `RowDropTarget` (`Before`/`After`/`Inside`) and the managed row order |
+| `tree` | Hierarchical rows: `TreeIndex` (parent links → depths + ordered children), `flatten`, `TreeState` (expansion + cached display list) |
 
 ## Critical invariants
 
@@ -406,6 +408,109 @@ rows into pages. Both are `Meta`, non-undoable commands (`SetShowFooter`,
   the host fills with localized text — the scene crate has no locale access).
 - `PageCacheDataSource`'s own `page_size` is a server-fetch detail and is
   unrelated to the UI page size.
+
+## Tree data (`tree`, `GridModel::tree`)
+
+Hierarchical rows (AG Grid "tree data"). Rows link to a parent through
+`DataSource::parent(row) -> Option<u64>` (physical index, default `None`;
+`VecDataSource` reads `RowRecord::parent`). Opt-in via
+`GridModelBuilder::tree_data(true)` / `GridCommand::SetTreeData`.
+
+- **One more display layer.** `GridModel::tree: TreeState` caches the
+  visible rows (display → physical) and their inverse. When
+  `tree.is_active()`, `logical_to_physical()` and `display_row_count()` read
+  it *before* `filtered_indices`/`sort_order`, so row indices everywhere else
+  (selection, edits, hit-testing, `row_top = index × row_height`) are
+  unchanged display indices. Active only for `ClientSide` models with
+  `row_count <= MAX_CLIENT_SORT_ROWS`; otherwise `rebuild_tree()` deactivates
+  it and the grid stays flat.
+- **Rebuild path.** `GridModel::apply_filter()` = `recompute_filter()` +
+  `rebuild_tree()` + `clamp_page()`. Every sort handler now calls
+  `apply_filter()` **unconditionally** (it used to skip it without filters)
+  so the per-level order follows the sort. `rebuild_tree()` is O(n): it
+  resolves parents into a CSR child index filled in `sort_order` (siblings
+  inherit the sort — no comparator of its own), then flattens. Expansion
+  commands only re-run `TreeState::reflatten()` (no parent resolution).
+- **Invalid links** (out of range, self, cycles) are repaired, never
+  rejected: the offending row becomes a root (`TreeIndex::build`).
+- **Expansion state** = `default_depth: ExpandDepth` XOR a `toggled` set, so
+  `ExpandAll`/`CollapseAll` are O(1). Default is `ExpandDepth::None`
+  (collapsed). Leaves are never put in the set.
+- **Filter.** `FilterMarks` marks matches and their ancestors. A row is kept
+  when it matches, has a matching descendant, or has a matching ancestor.
+  Ancestors of matches are shown expanded through an overlay
+  (`(base || ancestor) XOR filter_toggled`) — the user's own state is left
+  untouched and returns when the filter is cleared; `filter_toggled` is
+  dropped whenever the match set changes.
+- **Scope of checkboxes.** `GridModel::display_scope()` (tree rows, else
+  filtered rows, else `None` = all) backs `checkbox_header_state`,
+  `checked_row_count` and `ToggleAllFilteredChecked` — collapsed children
+  are not in scope.
+- **Commands** (`state/cmd_tree.rs`, not undoable): `SetTreeData(bool)`,
+  `ToggleRowExpanded(u64)`, `SetRowExpanded { row, expanded }`,
+  `ExpandAll`, `CollapseAll`. Rows are **physical** indices. Expansion
+  changes remap the selection (physical before → display after, nearest
+  visible ancestor when hidden; a full-column selection keeps spanning all
+  rows), the edit session (dropped if its row is hidden), and reset the
+  hover / checkbox shift-click anchor, then re-clamp page and scroll.
+- **Keyboard** is resolved here, not in the web layer:
+  `GridState::tree_key_command(TreeKey)` returns the command for Arrow
+  Right (expand), Arrow Left (collapse, else `MoveSelection` to the parent —
+  which reveals it) and Enter (toggle), or `None` when the key should keep
+  its usual meaning (not a single cell in the tree column, leaf, …).
+- **Render info**: `GridModel::tree_column_index()` (key lookup, O(columns),
+  falling back to column 0) and `tree_row_info(display_row) -> TreeRowInfo {
+  physical, depth, has_children, expanded }` (O(1)). Hit-testing is not
+  touched: the chevron's click target is a scene-side `TreeToggleZone`.
+
+## Row drag (`row_move`, `GridCommand::MoveRow`)
+
+"Managed" row dragging (AG Grid `rowDragManaged`): the grid owns the
+arrangement, the data source is never mutated, so any source works.
+
+- **Handle**: `ColumnDef::row_drag` (`with_row_drag()`); rendering and the
+  `RowDragZone` hit target live in `rs-grid-scene`.
+- **State** (private on `GridModel`): `manual_order: Vec<u64>` (permutation
+  of physical rows, empty until the first move), `parent_overrides:
+  HashMap<u64, Option<u64>>` (tree mode reparenting; `effective_parent()`
+  = override else `DataSource::parent`), `row_order_version` (bumped on
+  every change — the web layer's `on_rows_reordered` compares it).
+- **Display layering**: `base_order()` = `sort_order` if sorted, else
+  `manual_order`, else natural. `logical_to_physical`, `recompute_filter`
+  and `rebuild_tree` (sibling order + overridden parents) all read it, and
+  `apply_sort` starts from the manual order so the stable numeric sort
+  keeps it for ties. Clearing a sort/filter shows the manual order again.
+- **Disabled** (`can_move_rows()`): active sort (`sort_order` non-empty),
+  any filter, `ServerSide`, or `row_count > MAX_CLIENT_SORT_ROWS`.
+- **Targets** (physical rows): `Before(t)`/`After(t)` = sibling of `t`
+  (same parent in tree mode), `Inside(t)` = first child of `t` (tree only;
+  `t` is expanded). `resolve_row_move` rejects unknown rows, self,
+  dropping into the row's own subtree, `Inside` without a tree, and no-op
+  moves; it yields `ResolvedMove { index, parent_override }` (insert index
+  with the row removed). `apply_row_move` applies one and returns the
+  inverse — the undo entry `UndoEntry::MoveRow` is exactly that, so undo /
+  redo are the same code path.
+- **Pointer → target**: `GridState::row_drop_target(row, vy)` — flat: upper
+  / lower half of the row under the pointer; tree: upper quarter `Before`,
+  lower quarter `After` (or `Inside` for an expanded parent), middle
+  `Inside`; above the first / below the last row clamp to it. `None` when
+  the drop would be rejected, so the preview never shows a dead target.
+- **Live drag**: `PreviewRowMove` applies each step immediately (rows and
+  gutter numbers follow the pointer, no undo entry, `row_drag_origin`
+  remembers the first inverse); `CommitRowMove` records ONE undo entry and
+  bumps `row_order_version` (nothing if the row is back home);
+  `CancelRowMove` restores. The web layer does not use them (its preview is
+  indicator-only and it sends a single `MoveRow` on release); they remain for
+  hosts that want rows to move live.
+- `GridState::row_drop_forbidden(row, vy)` — the pointer is over one of the
+  row's own descendants (a drop that `row_drop_target` rejects silently);
+  the host uses it for a "not allowed" cue.
+- Moves reuse the tree commands' selection tracking (`track_rows` /
+  `restore_rows` in `cmd_tree.rs`, now based on
+  `GridModel::display_index_of`), so the selection follows its rows.
+- Known limitation: cell-edit undo entries still store *display* rows, so
+  undoing an edit made before a later row move (or sort) targets whatever
+  row is now at that index — pre-existing behavior, not specific to moves.
 
 ## Useful commands
 

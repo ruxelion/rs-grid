@@ -40,6 +40,8 @@ pub mod row;
 /// Tri-state (checked/unchecked/indeterminate) for the row-selection
 /// checkbox column.
 pub mod row_check;
+/// Moving rows by drag and drop: drop targets and the managed row order.
+pub mod row_move;
 /// Scrollbar geometry and drag state.
 pub mod scrollbar;
 /// Active search state and local text search logic.
@@ -51,6 +53,8 @@ pub mod sort;
 /// Central mutable grid state combining model, viewport,
 /// and selection.
 pub mod state;
+/// Hierarchical rows: parent links flattened into the display order.
+pub mod tree;
 /// Undo/redo history stack for reversible grid mutations.
 pub(crate) mod undo;
 /// Declarative per-column validation rules and the
