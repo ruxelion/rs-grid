@@ -1,4 +1,7 @@
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use rs_grid_core::{
     column::{CellEditor, SelectOption},
@@ -7,7 +10,11 @@ use rs_grid_core::{
 use wasm_bindgen::{JsCast, prelude::Closure};
 use web_sys::{HtmlImageElement, HtmlTextAreaElement, KeyboardEvent};
 
-use super::{GridCanvas, dom_helpers::document};
+use super::{
+    GridCanvas,
+    dom_helpers::document,
+    filter_popup::{style_daisy_control, wire_daisy_focus_ring},
+};
 use crate::css_theme;
 
 /// Extra width reserved beyond the measured text so the caret/cursor
@@ -32,6 +39,11 @@ const EDITOR_H_PADDING: f64 = 8.0;
 /// text jammed against the border). Kept identical between the two so
 /// switching between them doesn't shift the text's position.
 const EDITOR_V_PADDING: f64 = 8.0;
+/// A `CellEditor::Select` list with at least this many options gets a
+/// search box on top that filters the rows as the user types. Shorter
+/// lists stay plain (type-ahead only), so small menus don't grow a
+/// field they don't need.
+const SELECT_SEARCH_MIN_OPTIONS: usize = 8;
 
 /// Geometry of an inline cell editor (screen coordinates).
 struct EditorGeom {
@@ -367,8 +379,35 @@ impl GridCanvas {
         }
     }
 
+    /// Attach `cb` to `target` for `event` and track both, so
+    /// `remove_edit_input` detaches and drops them with the overlay.
+    fn track_edit_listener<E: 'static>(
+        &self,
+        target: &web_sys::EventTarget,
+        event: &str,
+        cb: Closure<dyn FnMut(E)>,
+    ) {
+        let func: js_sys::Function =
+            cb.as_ref().unchecked_ref::<js_sys::Function>().clone();
+        target
+            .add_event_listener_with_callback(event, &func)
+            .expect("add edit listener");
+        self.0
+            .edit_listener_refs
+            .borrow_mut()
+            .push((event.into(), func));
+        self.0.edit_closures.borrow_mut().push(Box::new(cb));
+    }
+
     /// Show a custom HTML dropdown editor with optional
-    /// icons (e.g. flag SVGs).
+    /// icons (e.g. flag SVGs). Lists of at least
+    /// [`SELECT_SEARCH_MIN_OPTIONS`] entries get a search box on top
+    /// that narrows the rows as the user types.
+    ///
+    /// Every listener is attached to the root `ctr` (events bubble
+    /// from the search box and the rows, and `focusout` stands in for
+    /// `blur`) so `remove_edit_input` can detach them all from one
+    /// element.
     fn show_select_editor(
         &self,
         row: u64,
@@ -440,6 +479,9 @@ impl GridCanvas {
             .unwrap_or(0);
 
         // ── container div ─────────────────────────────
+        // A column: optional search box, then the scrollable `list`.
+        // The container itself never scrolls, so the search box stays
+        // pinned while the rows move under it.
         let ctr: web_sys::HtmlElement = doc
             .create_element("div")
             .expect("div")
@@ -449,10 +491,23 @@ impl GridCanvas {
 
         let s = ctr.style();
         let _ = s.set_property("position", "fixed");
+        // Keep the whole box inside the window: a cell near the right
+        // edge shifts the list left rather than running off-screen
+        // (same clamp `apply_edit_style` applies to the text editors).
+        let box_w = w.max(dd_min_w);
+        // `clientWidth` excludes the page's vertical scrollbar, which
+        // `innerWidth` would count as usable space.
+        let win_w = doc
+            .document_element()
+            .map(|el| f64::from(el.client_width()))
+            .unwrap_or(f64::MAX);
+        let left = left.min(win_w - box_w).max(0.0);
         let _ = s.set_property("left", &format!("{left}px"));
-        let _ = s.set_property("width", &format!("{}px", w.max(dd_min_w)));
+        let _ = s.set_property("width", &format!("{box_w}px"));
         let _ = s.set_property("max-height", &dd_max_h);
-        let _ = s.set_property("overflow-y", "auto");
+        let _ = s.set_property("display", "flex");
+        let _ = s.set_property("flex-direction", "column");
+        let _ = s.set_property("overflow", "hidden");
         let _ = s.set_property("z-index", "10000");
         let _ = s.set_property("border", &format!("1px solid {border_c}"));
         // daisyUI `rounded-box` (`--radius-box: 0.5rem`).
@@ -482,6 +537,47 @@ impl GridCanvas {
         } else {
             let _ = s.set_property("bottom", &format!("{}px", win_h - top));
         }
+
+        // ── search box (long lists only) ──────────────
+        // Same look as the filter popup's checklist search. Sized and
+        // styled through its helpers so the two stay in step.
+        let colors = super::context_menu::read_ctx_colors();
+        let search: Option<web_sys::HtmlInputElement> =
+            (n >= SELECT_SEARCH_MIN_OPTIONS).then(|| {
+                let el: web_sys::HtmlInputElement = doc
+                    .create_element("input")
+                    .expect("input")
+                    .dyn_into()
+                    .expect("cast");
+                let _ = el.set_attribute("type", "text");
+                let _ = el.set_attribute("autocomplete", "off");
+                let _ = el.set_attribute(
+                    "placeholder",
+                    &self.0.locale.borrow().search_placeholder,
+                );
+                style_daisy_control(el.unchecked_ref(), &colors);
+                wire_daisy_focus_ring(el.unchecked_ref(), &colors);
+                let es = el.style();
+                let _ = es.set_property("width", "100%");
+                let _ = es.set_property("flex", "none");
+                let _ = es.set_property("margin-bottom", "6px");
+                el
+            });
+
+        // ── scrollable list of option rows ────────────
+        let list: web_sys::HtmlElement = doc
+            .create_element("div")
+            .expect("div")
+            .dyn_into()
+            .expect("cast");
+        let ls = list.style();
+        // `relative` makes the list the offsetParent of its rows, so
+        // `dd_scroll_into_view` measures them against the list, not the
+        // container (which now also holds the search box).
+        let _ = ls.set_property("position", "relative");
+        let _ = ls.set_property("min-height", "0");
+        let _ = ls.set_property("flex", "1 1 auto");
+        let _ = ls.set_property("overflow-y", "auto");
 
         // ── option rows ───────────────────────────────
         let highlight = Rc::new(Cell::new(cur));
@@ -533,19 +629,32 @@ impl GridCanvas {
             span.set_text_content(Some(&opt.label));
             let _ = el.append_child(&span);
 
-            let _ = ctr.append_child(&el);
+            let _ = list.append_child(&el);
             opt_els.push(el);
         }
 
-        // Append and focus
+        if let Some(ref input) = search {
+            let _ = ctr.append_child(input);
+        }
+        let _ = ctr.append_child(&list);
+
+        // Append, then focus the search box when there is one (typing
+        // filters right away), otherwise the container (type-ahead).
         doc.body()
             .expect("body")
             .append_child(&ctr)
             .expect("append");
-        let _ = ctr.focus();
+        match search {
+            Some(ref input) => {
+                let _ = input.focus();
+            }
+            None => {
+                let _ = ctr.focus();
+            }
+        }
 
         // Scroll selected into view
-        dd_scroll_into_view(&ctr, &opt_els, cur);
+        dd_scroll_into_view(&list, &opt_els, cur);
 
         // ── shared state for closures ─────────────────
         let opts_rc = Rc::new(opt_els);
@@ -555,8 +664,15 @@ impl GridCanvas {
         let labels: Vec<String> =
             options.iter().map(|o| o.label.clone()).collect();
         let labels_rc = Rc::new(labels);
+        let folded: Vec<String> =
+            options.iter().map(|o| dd_fold(&o.label)).collect();
+        let folded_rc = Rc::new(folded);
+        // `true` for rows the search currently shows.
+        let visible: Rc<RefCell<Vec<bool>>> =
+            Rc::new(RefCell::new(vec![true; n]));
         let sel_css = Rc::new(sel_c);
-        let ctr_rc: Rc<web_sys::HtmlElement> = Rc::new(ctr.clone());
+        let list_rc: Rc<web_sys::HtmlElement> = Rc::new(list.clone());
+        let type_ahead = search.is_none();
 
         // ── mousedown → commit ────────────────────────
         {
@@ -564,11 +680,18 @@ impl GridCanvas {
             let r = row;
             let ck = col_key.to_owned();
             let vals = Rc::clone(&vals_rc);
-            let cb = Closure::<dyn FnMut(_)>::new(
+            let cb = Closure::<dyn FnMut(web_sys::MouseEvent)>::new(
                 move |evt: web_sys::MouseEvent| {
+                    // Clicks on the search box keep their default
+                    // behaviour, so the caret can be placed in it.
+                    let on_search = evt.target().is_some_and(|t| {
+                        t.is_instance_of::<web_sys::HtmlInputElement>()
+                    });
+                    if on_search {
+                        return;
+                    }
                     evt.prevent_default();
-                    let idx = dd_idx_from_event(&evt);
-                    let Some(idx) = idx else {
+                    let Some(idx) = dd_idx_from_event(&evt) else {
                         return;
                     };
                     if let Some(val) = vals.get(idx) {
@@ -581,15 +704,7 @@ impl GridCanvas {
                     }
                 },
             );
-            let func: js_sys::Function =
-                cb.as_ref().unchecked_ref::<js_sys::Function>().clone();
-            ctr.add_event_listener_with_callback("mousedown", &func)
-                .expect("mousedown");
-            self.0
-                .edit_listener_refs
-                .borrow_mut()
-                .push(("mousedown".into(), func));
-            self.0.edit_closures.borrow_mut().push(Box::new(cb));
+            self.track_edit_listener(&ctr, "mousedown", cb);
         }
 
         // ── mouseover → highlight ─────────────────────
@@ -597,7 +712,7 @@ impl GridCanvas {
             let hl = Rc::clone(&highlight);
             let opts = Rc::clone(&opts_rc);
             let sc = Rc::clone(&sel_css);
-            let cb = Closure::<dyn FnMut(_)>::new(
+            let cb = Closure::<dyn FnMut(web_sys::MouseEvent)>::new(
                 move |evt: web_sys::MouseEvent| {
                     let Some(idx) = dd_idx_from_event(&evt) else {
                         return;
@@ -609,15 +724,45 @@ impl GridCanvas {
                     }
                 },
             );
-            let func: js_sys::Function =
-                cb.as_ref().unchecked_ref::<js_sys::Function>().clone();
-            ctr.add_event_listener_with_callback("mouseover", &func)
-                .expect("mouseover");
-            self.0
-                .edit_listener_refs
-                .borrow_mut()
-                .push(("mouseover".into(), func));
-            self.0.edit_closures.borrow_mut().push(Box::new(cb));
+            self.track_edit_listener(&ctr, "mouseover", cb);
+        }
+
+        // ── input → filter the rows ───────────────────
+        if let Some(input) = search.clone() {
+            let opts = Rc::clone(&opts_rc);
+            let folded = Rc::clone(&folded_rc);
+            let vis_rc = Rc::clone(&visible);
+            let hl = Rc::clone(&highlight);
+            let sc = Rc::clone(&sel_css);
+            let list_c = Rc::clone(&list_rc);
+            let cb = Closure::<dyn FnMut(web_sys::Event)>::new(
+                move |_: web_sys::Event| {
+                    let q = dd_fold(input.value().trim());
+                    let mut vis = vis_rc.borrow_mut();
+                    for (i, el) in opts.iter().enumerate() {
+                        let shown = q.is_empty() || folded[i].contains(&q);
+                        if vis[i] != shown {
+                            vis[i] = shown;
+                            let display = if shown { "flex" } else { "none" };
+                            let _ = el.style().set_property("display", display);
+                        }
+                    }
+                    // Keep the highlight on a visible row: stay put if it
+                    // still shows, else move to the first match (or to
+                    // an out-of-range index when nothing matches, which
+                    // makes Enter a no-op).
+                    let old = hl.get();
+                    if !vis.get(old).copied().unwrap_or(false) {
+                        let first =
+                            vis.iter().position(|v| *v).unwrap_or(usize::MAX);
+                        dd_set_highlight(&opts, old, first, &sc);
+                        hl.set(first);
+                    }
+                    list_c.set_scroll_top(0);
+                    dd_scroll_into_view(&list_c, &opts, hl.get());
+                },
+            );
+            self.track_edit_listener(&ctr, "input", cb);
         }
 
         // ── keydown → navigate / commit / cancel ──────
@@ -630,95 +775,80 @@ impl GridCanvas {
             let vals = Rc::clone(&vals_rc);
             let lbls = Rc::clone(&labels_rc);
             let sc = Rc::clone(&sel_css);
-            let c = Rc::clone(&ctr_rc);
-            let count = n;
-            let cb = Closure::<dyn FnMut(_)>::new(move |evt: KeyboardEvent| {
-                match evt.key().as_str() {
-                    "ArrowDown" => {
-                        evt.prevent_default();
-                        let old = hl.get();
-                        let nw = if old + 1 < count { old + 1 } else { 0 };
-                        dd_set_highlight(&opts, old, nw, &sc);
-                        hl.set(nw);
-                        dd_scroll_into_view(&c, &opts, nw);
-                    }
-                    "ArrowUp" => {
-                        evt.prevent_default();
-                        let old = hl.get();
-                        let nw = if old > 0 {
-                            old - 1
-                        } else {
-                            count.saturating_sub(1)
-                        };
-                        dd_set_highlight(&opts, old, nw, &sc);
-                        hl.set(nw);
-                        dd_scroll_into_view(&c, &opts, nw);
-                    }
-                    "Enter" => {
-                        let idx = hl.get();
-                        if let Some(v) = vals.get(idx) {
-                            gc.dispatch(GridCommand::CommitEdit {
-                                row: r,
-                                col_key: ck.clone(),
-                                value: v.clone(),
-                            });
+            let list_c = Rc::clone(&list_rc);
+            let vis_rc = Rc::clone(&visible);
+            let cb = Closure::<dyn FnMut(KeyboardEvent)>::new(
+                move |evt: KeyboardEvent| {
+                    let key = evt.key();
+                    match key.as_str() {
+                        "ArrowDown" | "ArrowUp" => {
+                            evt.prevent_default();
+                            let old = hl.get();
+                            let forward = key == "ArrowDown";
+                            let next =
+                                dd_next_visible(&vis_rc.borrow(), old, forward);
+                            if let Some(nw) = next {
+                                dd_set_highlight(&opts, old, nw, &sc);
+                                hl.set(nw);
+                                dd_scroll_into_view(&list_c, &opts, nw);
+                            }
+                        }
+                        "Enter" => {
+                            let idx = hl.get();
+                            if let Some(v) = vals.get(idx) {
+                                gc.dispatch(GridCommand::CommitEdit {
+                                    row: r,
+                                    col_key: ck.clone(),
+                                    value: v.clone(),
+                                });
+                                gc.remove_edit_input();
+                            }
+                        }
+                        "Escape" => {
+                            gc.dispatch(GridCommand::CancelEdit);
                             gc.remove_edit_input();
                         }
-                    }
-                    "Escape" => {
-                        gc.dispatch(GridCommand::CancelEdit);
-                        gc.remove_edit_input();
-                    }
-                    key if key.len() == 1 => {
-                        // Type-ahead search
-                        let ch = key.to_lowercase();
-                        let cur_i = hl.get();
-                        let found = lbls
-                            .iter()
-                            .enumerate()
-                            .skip(cur_i + 1)
-                            .chain(lbls.iter().enumerate().take(cur_i + 1))
-                            .find(|(_, l)| l.to_lowercase().starts_with(&ch))
-                            .map(|(i, _)| i);
-                        if let Some(nw) = found {
-                            dd_set_highlight(&opts, cur_i, nw, &sc);
-                            hl.set(nw);
-                            dd_scroll_into_view(&c, &opts, nw);
+                        // Type-ahead only when there is no search box;
+                        // otherwise the typed characters go to it.
+                        key if type_ahead && key.len() == 1 => {
+                            let ch = key.to_lowercase();
+                            let cur_i = hl.get();
+                            let found = lbls
+                                .iter()
+                                .enumerate()
+                                .skip(cur_i + 1)
+                                .chain(lbls.iter().enumerate().take(cur_i + 1))
+                                .find(|(_, l)| {
+                                    l.to_lowercase().starts_with(&ch)
+                                })
+                                .map(|(i, _)| i);
+                            if let Some(nw) = found {
+                                dd_set_highlight(&opts, cur_i, nw, &sc);
+                                hl.set(nw);
+                                dd_scroll_into_view(&list_c, &opts, nw);
+                            }
                         }
+                        _ => {}
                     }
-                    _ => {}
-                }
-            });
-            let func: js_sys::Function =
-                cb.as_ref().unchecked_ref::<js_sys::Function>().clone();
-            ctr.add_event_listener_with_callback("keydown", &func)
-                .expect("keydown");
-            self.0
-                .edit_listener_refs
-                .borrow_mut()
-                .push(("keydown".into(), func));
-            self.0.edit_closures.borrow_mut().push(Box::new(cb));
+                },
+            );
+            self.track_edit_listener(&ctr, "keydown", cb);
         }
 
-        // ── blur → cancel ─────────────────────────────
+        // ── focusout → cancel ─────────────────────────
+        // `focusout` bubbles, so it also fires when the search box
+        // (not the container) loses focus.
         {
             let gc = self.clone();
-            let cb =
-                Closure::<dyn FnMut(_)>::new(move |_: web_sys::FocusEvent| {
+            let cb = Closure::<dyn FnMut(web_sys::FocusEvent)>::new(
+                move |_: web_sys::FocusEvent| {
                     if gc.0.state.borrow().edit.is_some() {
                         gc.dispatch(GridCommand::CancelEdit);
                         gc.remove_edit_input();
                     }
-                });
-            let func: js_sys::Function =
-                cb.as_ref().unchecked_ref::<js_sys::Function>().clone();
-            ctr.add_event_listener_with_callback("blur", &func)
-                .expect("blur");
-            self.0
-                .edit_listener_refs
-                .borrow_mut()
-                .push(("blur".into(), func));
-            self.0.edit_closures.borrow_mut().push(Box::new(cb));
+                },
+            );
+            self.track_edit_listener(&ctr, "focusout", cb);
         }
 
         *self.0.edit_input.borrow_mut() = Some(ctr);
@@ -1377,4 +1507,57 @@ pub(super) fn dd_scroll_into_view(
             container.set_scroll_top(et + eh - vh);
         }
     }
+}
+
+/// Next row index after `cur` (before it when `forward` is `false`)
+/// whose `visible` flag is set, wrapping around. `None` when no row is
+/// visible. An out-of-range `cur` (no highlight) starts from the first
+/// or last visible row.
+pub(super) fn dd_next_visible(
+    visible: &[bool],
+    cur: usize,
+    forward: bool,
+) -> Option<usize> {
+    let n = visible.len();
+    if n == 0 {
+        return None;
+    }
+    if cur >= n {
+        return if forward {
+            visible.iter().position(|v| *v)
+        } else {
+            visible.iter().rposition(|v| *v)
+        };
+    }
+    (0..n)
+        .map(|k| {
+            if forward {
+                (cur + 1 + k) % n
+            } else {
+                (cur + n - 1 - k) % n
+            }
+        })
+        .find(|&i| visible[i])
+}
+
+/// Case- and accent-insensitive form of `s` for the dropdown search:
+/// lowercased, with common Latin accents folded onto their base letter
+/// (so `securite` matches `SÉCURITÉ`).
+pub(super) fn dd_fold(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars().flat_map(char::to_lowercase) {
+        match c {
+            'à' | 'â' | 'ä' => out.push('a'),
+            'ç' => out.push('c'),
+            'é' | 'è' | 'ê' | 'ë' => out.push('e'),
+            'î' | 'ï' => out.push('i'),
+            'ô' | 'ö' => out.push('o'),
+            'ù' | 'û' | 'ü' => out.push('u'),
+            'ÿ' => out.push('y'),
+            'œ' => out.push_str("oe"),
+            'æ' => out.push_str("ae"),
+            _ => out.push(c),
+        }
+    }
+    out
 }

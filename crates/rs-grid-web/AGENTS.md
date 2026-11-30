@@ -41,7 +41,7 @@ The DOM overlay opened depends on `ColumnDef.editor`:
 | `column.editor` value | Result |
 |---|---|
 | `Some(CellEditor::Text)` | `<input>` or `<textarea>` positioned over the cell (see *Single-line vs. multiline* below) |
-| `Some(CellEditor::Select { .. })` | Custom `<select>` dropdown with optional icons |
+| `Some(CellEditor::Select { .. })` | Custom `<select>` dropdown with optional icons. Lists of at least `SELECT_SEARCH_MIN_OPTIONS` (8) options get a search box that filters the rows (case- and accent-insensitive, `dd_fold`); the list scrolls inside the container, and the box is clamped to the window's client width |
 | `None` | `CancelEdit` is dispatched, no DOM overlay is created |
 
 `None` means "this column is not user-editable via the overlay". Callers who
