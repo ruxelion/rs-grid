@@ -201,6 +201,8 @@ impl GridState {
             | GridCommand::SetColumnFilter { .. }
             | GridCommand::SetColumnValueFilter { .. }
             | GridCommand::ClearColumnValueFilter { .. }
+            | GridCommand::SetColumnFilterModel { .. }
+            | GridCommand::SetFilterModel(_)
             | GridCommand::ClearAllFilters => self.cmd_sort_filter(cmd),
 
             GridCommand::ResizeColumn { .. }

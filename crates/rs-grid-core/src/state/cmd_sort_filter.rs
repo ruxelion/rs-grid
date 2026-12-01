@@ -14,6 +14,18 @@ impl GridState {
         self.model.mode == DataSourceMode::ServerSide
     }
 
+    /// Shared tail of every filter-changing command. Filtering reshuffles
+    /// which physical row a logical index maps to, so the selection, the
+    /// checkbox shift+click anchors and the scroll position are reset: a
+    /// gesture anchored to a pre-filter logical row would otherwise resume
+    /// against rows it never visually spanned.
+    fn reset_after_filter_change(&mut self) {
+        self.selection.clear();
+        self.checked_row_anchor = None;
+        self.checked_row_last_extend = None;
+        self.viewport.scroll_y = 0.0;
+    }
+
     pub(super) fn cmd_sort_filter(
         &mut self,
         cmd: GridCommand,
@@ -96,34 +108,58 @@ impl GridState {
                     self.model.filters.insert(col_key, condition);
                 }
                 self.model.apply_filter();
-                self.selection.clear();
-                // Filtering reshuffles which physical row a logical index
-                // maps to — a checkbox shift+click gesture anchored to a
-                // pre-filter logical row would otherwise resume against
-                // rows it never visually spanned. Same precedent as
-                // `selection.clear()` above.
-                self.checked_row_anchor = None;
-                self.checked_row_last_extend = None;
-                self.viewport.scroll_y = 0.0;
+                self.reset_after_filter_change();
                 CommandOutput::None
             }
             GridCommand::SetColumnValueFilter { col_key, values } => {
                 self.model.value_filters.insert(col_key, values);
                 self.model.apply_filter();
-                self.selection.clear();
-                // Same reshuffle rationale as `SetColumnFilter` above.
-                self.checked_row_anchor = None;
-                self.checked_row_last_extend = None;
-                self.viewport.scroll_y = 0.0;
+                self.reset_after_filter_change();
                 CommandOutput::None
             }
             GridCommand::ClearColumnValueFilter { col_key } => {
                 self.model.value_filters.remove(&col_key);
                 self.model.apply_filter();
-                self.selection.clear();
-                self.checked_row_anchor = None;
-                self.checked_row_last_extend = None;
-                self.viewport.scroll_y = 0.0;
+                self.reset_after_filter_change();
+                CommandOutput::None
+            }
+            GridCommand::SetColumnFilterModel {
+                col_key,
+                condition,
+                values,
+            } => {
+                if condition.is_empty() {
+                    self.model.filters.remove(&col_key);
+                } else {
+                    self.model.filters.insert(col_key.clone(), condition);
+                }
+                match values {
+                    Some(values) => {
+                        self.model
+                            .value_filters
+                            .insert(col_key, values.into_iter().collect());
+                    }
+                    None => {
+                        self.model.value_filters.remove(&col_key);
+                    }
+                }
+                self.model.apply_filter();
+                self.reset_after_filter_change();
+                CommandOutput::None
+            }
+            GridCommand::SetFilterModel(model) => {
+                self.model.filters = model
+                    .conditions
+                    .into_iter()
+                    .filter(|(_, c)| !c.is_empty())
+                    .collect();
+                self.model.value_filters = model
+                    .value_filters
+                    .into_iter()
+                    .map(|(k, v)| (k, v.into_iter().collect()))
+                    .collect();
+                self.model.apply_filter();
+                self.reset_after_filter_change();
                 CommandOutput::None
             }
             GridCommand::ClearAllFilters => {
@@ -137,10 +173,7 @@ impl GridState {
                 // empty `filtered_indices` as "0 rows match" instead of
                 // "no filter active."
                 self.model.apply_filter();
-                self.selection.clear();
-                self.checked_row_anchor = None;
-                self.checked_row_last_extend = None;
-                self.viewport.scroll_y = 0.0;
+                self.reset_after_filter_change();
                 CommandOutput::None
             }
             _ => super::unreachable_cmd("cmd_sort_filter"),
@@ -396,5 +429,110 @@ mod tests {
             col_key: "name".into(),
         });
         assert_eq!(s.model.display_row_count(), 2);
+    }
+
+    fn alice_only() -> std::collections::BTreeSet<String> {
+        std::collections::BTreeSet::from(["Alice".to_string()])
+    }
+
+    #[test]
+    fn set_column_filter_model_applies_condition_and_values_together() {
+        let mut s = make_state();
+        s.apply(GridCommand::SetColumnFilterModel {
+            col_key: "name".into(),
+            condition: FilterCondition::contains("a"),
+            values: Some(alice_only()),
+        });
+        assert_eq!(s.model.display_row_count(), 1);
+        assert!(s.model.filters.contains_key("name"));
+        assert!(s.model.value_filters.contains_key("name"));
+    }
+
+    #[test]
+    fn set_column_filter_model_none_values_clears_value_filter() {
+        let mut s = make_state();
+        s.apply(GridCommand::SetColumnValueFilter {
+            col_key: "name".into(),
+            values: std::collections::HashSet::from(["Alice".to_string()]),
+        });
+        s.apply(GridCommand::SetColumnFilterModel {
+            col_key: "name".into(),
+            condition: FilterCondition::default(),
+            values: None,
+        });
+        assert_eq!(s.model.display_row_count(), 3);
+        assert!(s.model.value_filters.is_empty());
+    }
+
+    #[test]
+    fn set_column_filter_model_empty_condition_removes_condition() {
+        let mut s = make_state();
+        s.apply(GridCommand::SetColumnFilter {
+            col_key: "name".into(),
+            condition: FilterCondition::contains("a"),
+        });
+        s.apply(GridCommand::SetColumnFilterModel {
+            col_key: "name".into(),
+            condition: FilterCondition::default(),
+            values: Some(alice_only()),
+        });
+        assert!(!s.model.filters.contains_key("name"));
+        assert_eq!(s.model.display_row_count(), 1);
+    }
+
+    #[test]
+    fn set_filter_model_replaces_every_filter_and_drops_absent_columns() {
+        use crate::filter::FilterModel;
+
+        let mut s = make_state();
+        s.apply(GridCommand::SetColumnFilter {
+            col_key: "val".into(),
+            condition: FilterCondition::contains("9"),
+        });
+        s.apply(GridCommand::SetFilterModel(FilterModel {
+            conditions: std::collections::BTreeMap::from([(
+                "name".to_string(),
+                FilterCondition::contains("a"),
+            )]),
+            value_filters: std::collections::BTreeMap::new(),
+        }));
+        // "val" is absent from the model, so its filter is gone.
+        assert!(!s.model.filters.contains_key("val"));
+        assert_eq!(s.model.display_row_count(), 2);
+    }
+
+    #[test]
+    fn set_filter_model_skips_empty_conditions() {
+        use crate::filter::FilterModel;
+
+        let mut s = make_state();
+        s.apply(GridCommand::SetFilterModel(FilterModel {
+            conditions: std::collections::BTreeMap::from([(
+                "name".to_string(),
+                FilterCondition::default(),
+            )]),
+            value_filters: std::collections::BTreeMap::new(),
+        }));
+        assert!(s.model.filters.is_empty());
+        assert_eq!(s.model.display_row_count(), 3);
+    }
+
+    #[test]
+    fn filter_model_round_trips_through_set_filter_model() {
+        let mut a = make_state();
+        a.apply(GridCommand::SetColumnFilter {
+            col_key: "name".into(),
+            condition: FilterCondition::contains("a"),
+        });
+        a.apply(GridCommand::SetColumnValueFilter {
+            col_key: "val".into(),
+            values: std::collections::HashSet::from(["1".to_string()]),
+        });
+        let snapshot = a.model.filter_model();
+
+        let mut b = make_state();
+        b.apply(GridCommand::SetFilterModel(snapshot.clone()));
+        assert_eq!(b.model.filter_model(), snapshot);
+        assert_eq!(b.model.display_row_count(), a.model.display_row_count());
     }
 }

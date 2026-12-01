@@ -5,7 +5,7 @@
 //! building a parallel popup system — see `context_menu.rs`'s module
 //! comment for why every listener here uses `Closure::forget()`.
 
-use std::{cell::Cell, collections::HashSet, rc::Rc};
+use std::{cell::Cell, collections::BTreeSet, rc::Rc};
 
 use rs_grid_core::{
     commands::GridCommand,
@@ -1451,33 +1451,42 @@ impl GridCanvas {
             let input = value_input.clone();
             let cb = Closure::<dyn FnMut(_)>::new(move |_: MouseEvent| {
                 let condition = read_condition(selected_op.get(), &input);
-                gc.dispatch(GridCommand::SetColumnFilter {
+                // The checklist, when rendered, decides the value set.
+                // When it is not (too many distinct values), the existing
+                // restriction is passed back untouched.
+                let values: Option<BTreeSet<String>> = match &checklist {
+                    Some((all_values, checkboxes)) => {
+                        // Read every checkbox, not just currently-visible
+                        // ones — the search box only hides rows, it doesn't
+                        // discard their checked state.
+                        let checked: BTreeSet<String> = checkboxes
+                            .iter()
+                            .filter(|(_, cb)| cb.checked())
+                            .map(|(v, _)| v.clone())
+                            .collect();
+                        // Every value still checked = no restriction —
+                        // store `None` instead of a no-op full set, so
+                        // the header icon's active color stays accurate.
+                        (checked.len() != all_values.len()).then_some(checked)
+                    }
+                    None => {
+                        gc.0.state
+                            .borrow()
+                            .model
+                            .value_filters
+                            .get(&col_key)
+                            .map(|s| {
+                                s.iter().cloned().collect::<BTreeSet<String>>()
+                            })
+                    }
+                };
+                // One atomic command: the condition and the value set are
+                // applied together, so `on_filter_changed` fires once.
+                gc.dispatch(GridCommand::SetColumnFilterModel {
                     col_key: col_key.clone(),
                     condition,
+                    values,
                 });
-                if let Some((all_values, checkboxes)) = &checklist {
-                    // Read every checkbox, not just currently-visible
-                    // ones — the search box only hides rows, it doesn't
-                    // discard their checked state.
-                    let checked: HashSet<String> = checkboxes
-                        .iter()
-                        .filter(|(_, cb)| cb.checked())
-                        .map(|(v, _)| v.clone())
-                        .collect();
-                    if checked.len() == all_values.len() {
-                        // Every value still checked = no restriction —
-                        // clear instead of storing a no-op full set, so
-                        // the header icon's active color stays accurate.
-                        gc.dispatch(GridCommand::ClearColumnValueFilter {
-                            col_key: col_key.clone(),
-                        });
-                    } else {
-                        gc.dispatch(GridCommand::SetColumnValueFilter {
-                            col_key: col_key.clone(),
-                            values: checked,
-                        });
-                    }
-                }
                 remove_ctx_menu();
             });
             apply_btn
@@ -1497,12 +1506,10 @@ impl GridCanvas {
             let gc = self.clone();
             let col_key = col_key.clone();
             let cb = Closure::<dyn FnMut(_)>::new(move |_: MouseEvent| {
-                gc.dispatch(GridCommand::SetColumnFilter {
+                gc.dispatch(GridCommand::SetColumnFilterModel {
                     col_key: col_key.clone(),
                     condition: FilterCondition::default(),
-                });
-                gc.dispatch(GridCommand::ClearColumnValueFilter {
-                    col_key: col_key.clone(),
+                    values: None,
                 });
                 remove_ctx_menu();
             });

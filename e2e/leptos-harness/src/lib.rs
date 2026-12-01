@@ -255,6 +255,9 @@ fn App() -> impl IntoView {
     // e2e-only: names of the visible rows in display order ("|"-joined),
     // refreshed on every tree command and every row move.
     let tree_rows = RwSignal::new(String::new());
+    // e2e-only: "<fires>|<filter summary>", refreshed on every
+    // on_filter_changed. Empty until the first filter change.
+    let filter_state = RwSignal::new(String::new());
     // e2e-only, manual QA: which DataSource backs the grid — see the
     // "data-source-select" control and DataSourceKind below.
     let data_source = RwSignal::new(DataSourceKind::Fn);
@@ -311,6 +314,13 @@ fn App() -> impl IntoView {
                 style="position:absolute;width:1px;height:1px;overflow:hidden"
             >
                 {move || tree_state.get()}
+            </span>
+            // e2e-only: on_filter_changed fire count and filter summary.
+            <span
+                data-testid="filter-state"
+                style="position:absolute;width:1px;height:1px;overflow:hidden"
+            >
+                {move || filter_state.get()}
             </span>
             // e2e-only: visible row names in display order (tree mode).
             <span
@@ -676,6 +686,30 @@ fn App() -> impl IntoView {
                                 report();
                                 gc.set_on_row_expansion_changed(report.clone());
                                 gc.set_on_rows_reordered(report);
+                            }
+                            filter_state.set(String::new());
+                            {
+                                let fires = Rc::new(Cell::new(0u32));
+                                let gc = gc.clone();
+                                gc.clone().set_on_filter_changed(move || {
+                                    fires.set(fires.get() + 1);
+                                    let model = gc.filter_model();
+                                    let mut parts: Vec<String> = model
+                                        .conditions
+                                        .iter()
+                                        .map(|(k, c)| {
+                                            format!("{k}={:?}:{}", c.op, c.value)
+                                        })
+                                        .collect();
+                                    parts.extend(model.value_filters.iter().map(
+                                        |(k, v)| format!("{k}[{}]", v.len()),
+                                    ));
+                                    filter_state.set(format!(
+                                        "{}|{}",
+                                        fires.get(),
+                                        parts.join(";")
+                                    ));
+                                });
                             }
                             if let Some((columns, cache)) = page_cache_setup {
                                 simulate_page_cache_stream(

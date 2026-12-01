@@ -1,7 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use crate::{
-    filter::FilterCondition,
+    filter::{FilterCondition, FilterModel},
     pagination::FooterLabels,
     row_move::RowDropTarget,
     selection::{CellCoord, CopyError},
@@ -26,7 +26,7 @@ use crate::{
 /// | **Selection** | `SelectCell`, `ExtendSelection`, `SelectRow`, `ExtendRowSelection`, `SelectCol`, `ExtendColSelection`, `ClearSelection`, `MoveSelection` |
 /// | **Scroll** | `ScrollTo`, `ScrollBy`, `Resize` |
 /// | **Clipboard** | `CopySelection`, `CutSelection`, `PasteAt` |
-/// | **Sort & filter** | `ToggleSort`, `SetSort`, `ClearSort`, `SetColumnFilter`, `ClearAllFilters`, `SetColumnValueFilter`, `ClearColumnValueFilter` |
+/// | **Sort & filter** | `ToggleSort`, `SetSort`, `ClearSort`, `SetColumnFilter`, `ClearAllFilters`, `SetColumnValueFilter`, `ClearColumnValueFilter`, `SetColumnFilterModel`, `SetFilterModel` |
 /// | **Columns** | `ResizeColumn`, `CommitColumnResize`, `SetPinnedColumnCount`, `MoveColumn`, `AutoFitColumn`, `AutoFitAllColumns` |
 /// | **Editing** | `StartEdit`, `CommitEdit`, `CancelEdit`, `ClearCells` |
 /// | **Undo** | `Undo`, `Redo` |
@@ -179,6 +179,28 @@ pub enum GridCommand {
     },
     /// Clear all column filters at once.
     ClearAllFilters,
+    /// Set one column's condition and value set in a single step.
+    ///
+    /// Same effect as `SetColumnFilter` followed by
+    /// `SetColumnValueFilter` (or `ClearColumnValueFilter` when `values`
+    /// is `None`), but applied atomically: one filter pass, and one
+    /// state change observed by the host. An empty `condition` removes
+    /// the column's condition, as with `SetColumnFilter`.
+    SetColumnFilterModel {
+        /// Column key to filter.
+        col_key: String,
+        /// Operator + value for the column.
+        condition: FilterCondition,
+        /// Allowed values for the column, or `None` to remove the
+        /// value-set restriction.
+        values: Option<BTreeSet<String>>,
+    },
+    /// Replace every column filter with `model`, in one step.
+    ///
+    /// Columns absent from `model` lose their filter (AG Grid's
+    /// `setFilterModel`). `FilterModel::default()` clears all filters,
+    /// like `ClearAllFilters`.
+    SetFilterModel(FilterModel),
     /// Move a column from one position to another (drag & drop).
     MoveColumn {
         /// Original column index.

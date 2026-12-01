@@ -149,6 +149,7 @@ struct Inner {
     /// Optional callback fired after every command that changes the
     /// active sort (header click, context-menu sort actions).
     on_sort_changed: RefCell<Option<Rc<dyn Fn()>>>,
+    on_filter_changed: RefCell<Option<Rc<dyn Fn()>>>,
     /// Optional callback fired when the current page or the page size
     /// changes (footer click, `SetPage`/`SetPageSize`, arrow-key
     /// navigation past a page edge, or a filter that shrank the row set).
@@ -424,6 +425,7 @@ impl GridCanvas {
             row_anim: RefCell::new(Default::default()),
             hover_anim: RefCell::new(Default::default()),
             on_sort_changed: RefCell::new(None),
+            on_filter_changed: RefCell::new(None),
             on_page_change: RefCell::new(None),
             on_validation_error: RefCell::new(None),
             on_validation_state_changed: RefCell::new(None),

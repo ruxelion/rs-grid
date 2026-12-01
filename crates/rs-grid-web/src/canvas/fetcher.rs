@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rs_grid_core::{
     commands::GridCommand, filter::FilterCondition, row::RowRecord,
@@ -18,6 +18,7 @@ pub struct PageFetchResponse {
 
 /// Parameters sent to the server for a page request.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct PageFetchRequest {
     /// Zero-based page number to fetch.
     pub page_num: u64,
@@ -27,6 +28,9 @@ pub struct PageFetchRequest {
     pub sort: Option<SortState>,
     /// Active column filters (col_key to filter condition).
     pub filters: HashMap<String, FilterCondition>,
+    /// Active checklist filters (col_key to allowed values). Empty sets
+    /// match no rows. Ordered by column key, then by value.
+    pub value_filters: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// Configuration for async page-based data fetching.
@@ -94,6 +98,7 @@ impl GridCanvas {
             (local_start + page_start, local_end + page_start);
         let sort = state.sort.clone();
         let filters = state.model.filters.clone();
+        let value_filters = state.model.filter_model().value_filters;
         drop(state);
 
         let page_size = cache.page_size();
@@ -111,6 +116,7 @@ impl GridCanvas {
                 page_size,
                 sort: sort.clone(),
                 filters: filters.clone(),
+                value_filters: value_filters.clone(),
             };
             let url = (config.build_url)(&req);
 

@@ -1,3 +1,29 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+/// A snapshot of every active column filter: per-column conditions plus
+/// per-column value sets (the checklist filter).
+///
+/// Produced by [`crate::model::GridModel::filter_model`] and accepted by
+/// [`crate::commands::GridCommand::SetFilterModel`]. Both maps are ordered
+/// by column key, so two snapshots of the same filter state compare equal
+/// and iterate in a stable order.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FilterModel {
+    /// Operator + value per column. Columns with an empty condition are
+    /// not filtered and are skipped when the model is applied.
+    pub conditions: BTreeMap<String, FilterCondition>,
+    /// Allowed values per column. An empty set is valid and matches no
+    /// rows.
+    pub value_filters: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl FilterModel {
+    /// Whether no column is filtered.
+    pub fn is_empty(&self) -> bool {
+        self.conditions.is_empty() && self.value_filters.is_empty()
+    }
+}
+
 /// Distinct values for a column, computed by
 /// [`crate::model::GridModel::unique_values`] — backs the AG-Grid-style
 /// checklist half of the filter popup (`rs-grid-web`'s

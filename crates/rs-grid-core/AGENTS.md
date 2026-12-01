@@ -289,6 +289,27 @@ a "no filter" sentinel (see `is_filter_applied()` below).
 `apply_filter()` AND-combines `value_filters` with `filters` and across
 columns, in the same per-row pass (not a second O(n) scan).
 
+### Filter snapshot and atomic filter commands (`FilterModel`)
+
+`filter::FilterModel { conditions: BTreeMap<String, FilterCondition>,
+value_filters: BTreeMap<String, BTreeSet<String>> }` is a value snapshot of
+both dimensions, ordered by column key (deterministic iteration, cheap
+`PartialEq`). `GridModel::filter_model()` builds it (empty conditions are
+skipped).
+
+- `GridCommand::SetColumnFilterModel { col_key, condition, values }` applies
+  one column's condition and value set in one step (one `apply_filter()`).
+  `values: None` removes the value-set restriction. Used by the header popup
+  and the context menu so a UI action is a single state change.
+- `GridCommand::SetFilterModel(FilterModel)` replaces every filter at once;
+  columns absent from the model lose their filter (AG Grid's
+  `setFilterModel`). Empty conditions in the model are ignored.
+
+Both are non-undoable, like the other filter commands. Every filter handler
+ends in the private `GridState::reset_after_filter_change()` (selection,
+checkbox shift-click anchors, vertical scroll), so the reset is not repeated
+per command.
+
 `GridModel::unique_values(col_key, cap) -> UniqueValues` (`filter.rs`)
 computes the distinct values for a column, scanning up to
 `MAX_CLIENT_SORT_ROWS` rows — backs the checklist's own value list.

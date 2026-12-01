@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::{
     column::{ColumnDef, ColumnOffsets},
     datasource::{CellStatus, DataSource, VecDataSource},
-    filter::{FilterCondition, UniqueValues},
+    filter::{FilterCondition, FilterModel, UniqueValues},
     format::CellFormat,
     pagination::{
         self, DEFAULT_FOOTER_HEIGHT, DEFAULT_PAGE_SIZE,
@@ -923,6 +923,25 @@ impl GridModel {
         }
         self.filtered_indices = result;
         self.filter_computed = true;
+    }
+
+    /// Snapshot of every active column filter (conditions and value
+    /// sets). Empty when nothing is filtered. Feed it back to
+    /// `GridCommand::SetFilterModel` to restore the same state.
+    pub fn filter_model(&self) -> FilterModel {
+        FilterModel {
+            conditions: self
+                .filters
+                .iter()
+                .filter(|(_, c)| !c.is_empty())
+                .map(|(k, c)| (k.clone(), c.clone()))
+                .collect(),
+            value_filters: self
+                .value_filters
+                .iter()
+                .map(|(k, v)| (k.clone(), v.iter().cloned().collect()))
+                .collect(),
+        }
     }
 
     /// Distinct values for `col_key` across up to

@@ -65,6 +65,7 @@ export const TYPE_TO_DOC_PATH: Record<string, string> = {
   sortdir: "features/sorting",
   filtercondition: "features/filtering",
   filterop: "features/filtering",
+  filtermodel: "features/filtering",
   uniquevalues: "features/filtering",
   scrollbargeom: "features/scrollbars",
   hscrollbargeom: "features/scrollbars",

@@ -164,6 +164,8 @@ ClearSort
 SetColumnFilter { col_key: String, condition: FilterCondition } // operator + value
 SetColumnValueFilter { col_key: String, values: HashSet<String> } // checklist filter — AND-combined with the condition
 ClearColumnValueFilter { col_key: String }
+SetColumnFilterModel { col_key: String, condition: FilterCondition, values: Option<BTreeSet<String>> } // condition + checklist in one step; values: None removes the checklist
+SetFilterModel(FilterModel)  // replaces every filter at once (conditions + checklists); absent columns lose their filter
 ClearAllFilters
 SetShowFilterRow(bool)      // show/hide the floating filter row (AG-Grid-style quick "contains" row)
 SetFilterRowHeight(f64)     // height in logical px, ignored if <= 0.0
@@ -572,6 +574,9 @@ canvas.enable_async_fetch(
     page_cache, // PageCacheDataSource
     FetchConfig {
         build_url: Box::new(|req: &PageFetchRequest| {
+            // `req.filters` (conditions) and `req.value_filters` (checklists)
+            // hold the active filters: forward them, or the server returns
+            // unfiltered pages.
             format!(
                 "/api/rows?page={}&size={}", req.page_num, req.page_size
             )
