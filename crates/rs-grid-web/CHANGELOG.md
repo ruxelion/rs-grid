@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/ruxelion/rs-grid/compare/rs-grid-web-v0.2.1...rs-grid-web-v0.3.0) - 2026-12-01
+
+### Added
+
+- *(core,web)* filter snapshot, atomic filter commands and change-detected on_filter_changed
+- *(web)* on_filter_changed callback and column_filters getter
+
+### Other
+
+- Merge pull request #112 from ruxelion/feat/filter-changed-callback
+
 ## [0.2.1](https://github.com/ruxelion/rs-grid/compare/rs-grid-web-v0.2.0...rs-grid-web-v0.2.1) - 2026-12-01
 
 ### Added
