@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1](https://github.com/ruxelion/rs-grid/compare/rs-grid-web-v0.2.0...rs-grid-web-v0.2.1) - 2026-12-01
+
+### Added
+
+- *(web)* search box for long Select cell editor lists
+
 ## [0.2.0](https://github.com/ruxelion/rs-grid/compare/rs-grid-web-v0.1.21...rs-grid-web-v0.2.0) - 2026-11-30
 
 ### Added

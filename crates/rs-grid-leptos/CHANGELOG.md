@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.4](https://github.com/ruxelion/rs-grid/compare/rs-grid-leptos-v0.4.3...rs-grid-leptos-v0.4.4) - 2026-12-01
+
+### Other
+
+- updated the following local packages: rs-grid-scene, rs-grid-web
+
 ## [0.4.3](https://github.com/ruxelion/rs-grid/compare/rs-grid-leptos-v0.4.2...rs-grid-leptos-v0.4.3) - 2026-11-30
 
 ### Other
