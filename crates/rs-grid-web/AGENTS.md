@@ -338,11 +338,12 @@ surface.
   clicked to open the popup); see the next bullet for the flyout it
   opens (the operator combobox and value `<input>` live there, not
   inline), the value checklist below (see further down), and
-  Apply/Clear buttons. Apply dispatches `GridCommand::SetColumnFilter`
-  (condition) plus, if the checklist rendered,
-  `SetColumnValueFilter`/`ClearColumnValueFilter` (checklist); Clear
-  always dispatches both a cleared condition and
-  `ClearColumnValueFilter`, regardless of checklist state. Both read
+  Apply/Clear buttons. Apply and Clear each dispatch a single
+  `GridCommand::SetColumnFilterModel` (condition + value set applied
+  atomically, so `on_filter_changed` fires once). Apply sends `values:
+  None` when every checkbox is checked or when the checklist is not
+  rendered (`UniqueValues::TooMany`), where the existing restriction is
+  passed back unchanged; Clear always sends `values: None`. Both read
   current state fresh each time the popup opens, no persistent DOM to
   keep in sync (unlike the old row, there's nothing to call
   `sync_filter_row_cell`-equivalent for). Apply/Clear are built by
@@ -525,7 +526,8 @@ surface.
   condition **or** value filter — same gating pattern as `ClearSort`'s
   `col_sorted` check, extended with `||
   state.model.value_filters.contains_key(col_key)`. Its handler
-  dispatches both a cleared condition and `ClearColumnValueFilter`.
+  dispatches one `SetColumnFilterModel` with no condition and `values:
+  None`.
   This stays as a right-click/⋮-menu shortcut alongside the popup's own
   Clear button, matching AG Grid (which also exposes filter-clearing
   from both places).
@@ -713,6 +715,14 @@ would silently regress the gutter back to whatever digit-count the
 placeholder implied, even though `PageCacheDataSource::set_total_rows` on
 its own already gives the *data* the right count.
 
+Every page request carries the active filters: `PageFetchRequest.filters`
+(operator + value per column) and `PageFetchRequest.value_filters` (checklist
+values per column, both ordered by column key). `PageFetchRequest` is
+`#[non_exhaustive]`. All sort and filter commands — including the checklist
+commands and `SetColumnFilterModel` / `SetFilterModel` — both invalidate the
+page cache and trigger a fetch: `invalidates_cache` and `triggers_fetch` in
+`canvas/dispatch.rs` must list the same variants (see the doc comment there).
+
 ## Success-flash feedback (paste, clear)
 
 `GridCanvas::flash_cells(&[CellCoord])` (`canvas/dispatch.rs`) arms a
@@ -833,6 +843,7 @@ Callbacks fired during `dispatch()` after `GridState::apply()` returns:
 | `set_on_cell_button_click` | User clicked a `ColumnDef.cell_buttons[i]` |
 | `set_on_checked_rows_changed` | `ToggleRowChecked`, `ExtendRowChecked`, `ToggleAllFilteredChecked` (row-selection checkbox column) |
 | `set_on_sort_changed` | `ToggleSort` (header click), `SetSort`, `ClearSort` — read `sort_state()`. With `DataSourceMode::ServerSide` the indicator follows the click but rows are not reordered: the host re-queries its backend |
+| `set_on_filter_changed` | `SetColumnFilter`, `SetColumnValueFilter`, `ClearColumnValueFilter`, `SetColumnFilterModel`, `SetFilterModel`, `ClearAllFilters` (filter row, popup, context menu, public setters) — fires only when the `FilterModel` actually changed; read `filter_model()`. With `DataSourceMode::ServerSide` the host re-queries its backend |
 | `set_on_row_expansion_changed` | Tree commands: `ToggleRowExpanded`, `SetRowExpanded`, `ExpandAll`, `CollapseAll`, `SetTreeData` — read `is_row_expanded()` / `visible_row_count()` |
 | `set_on_rows_reordered` | Rows were moved: `MoveRow` (row-drag drop), or `Undo`/`Redo` of one (detected via `row_order_version`) — read `row_order()` / `row_parent()` |
 | `set_on_page_change` | The current page or the page size changed — `(zero_based_page, rows_per_page)`. Compares a before/after snapshot, so it covers footer clicks, `SetPage`/`SetPageSize`, arrow-key navigation past a page edge and a filter shrinking the row set |

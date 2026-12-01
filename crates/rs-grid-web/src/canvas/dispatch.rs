@@ -2,6 +2,7 @@ use std::rc::Rc;
 
 use rs_grid_core::{
     commands::{CommandOutput, GridCommand},
+    filter::FilterModel,
     selection::CellCoord,
 };
 use wasm_bindgen::{JsCast, JsValue};
@@ -26,6 +27,10 @@ fn triggers_fetch(cmd: &GridCommand) -> bool {
             | GridCommand::SetSort { .. }
             | GridCommand::ClearSort
             | GridCommand::SetColumnFilter { .. }
+            | GridCommand::SetColumnValueFilter { .. }
+            | GridCommand::ClearColumnValueFilter { .. }
+            | GridCommand::SetColumnFilterModel { .. }
+            | GridCommand::SetFilterModel(_)
             | GridCommand::ClearAllFilters
     )
 }
@@ -42,6 +47,10 @@ fn invalidates_cache(cmd: &GridCommand) -> bool {
             | GridCommand::SetSort { .. }
             | GridCommand::ClearSort
             | GridCommand::SetColumnFilter { .. }
+            | GridCommand::SetColumnValueFilter { .. }
+            | GridCommand::ClearColumnValueFilter { .. }
+            | GridCommand::SetColumnFilterModel { .. }
+            | GridCommand::SetFilterModel(_)
             | GridCommand::ClearAllFilters
     )
 }
@@ -50,15 +59,19 @@ fn invalidates_cache(cmd: &GridCommand) -> bool {
 /// `GridModel::value_filters`), whether they come from the filter row,
 /// the header filter popup, the context menu or the public setters.
 ///
-/// Drives [`GridCanvas::set_on_filter_changed`]. In server-side mode the
-/// grid never filters rows itself: the host reads [`GridCanvas::column_filters`]
-/// and re-queries its backend. Must list every filter-mutating variant.
+/// Drives [`GridCanvas::set_on_filter_changed`]. The callback only fires
+/// when the [`FilterModel`] actually changed (see `dispatch_with_output`).
+/// In server-side mode the grid never filters rows itself: the host reads
+/// [`GridCanvas::filter_model`] and re-queries its backend. Must list every
+/// filter-mutating variant.
 fn changes_filters(cmd: &GridCommand) -> bool {
     matches!(
         cmd,
         GridCommand::SetColumnFilter { .. }
             | GridCommand::SetColumnValueFilter { .. }
             | GridCommand::ClearColumnValueFilter { .. }
+            | GridCommand::SetColumnFilterModel { .. }
+            | GridCommand::SetFilterModel(_)
             | GridCommand::ClearAllFilters
     )
 }
@@ -158,8 +171,9 @@ impl GridCanvas {
         // Commands that change the sort — fire on_sort_changed so a host
         // that owns the ordering (server-side mode) can re-query.
         let is_sort_change = changes_sort(&cmd);
-        // Commands that change a column filter — fire on_filter_changed so a host
-        // that owns the rows (server-side mode) can re-query with the new filters.
+        // Commands that change a column filter — fire on_filter_changed so a
+        // host that owns the rows (server-side mode) can re-query with the new
+        // filters.
         let is_filter_change = changes_filters(&cmd);
         // Commands that mutate `checked_rows` — fire the
         // on_checked_rows_changed callback so JS callers can react to row
@@ -226,7 +240,16 @@ impl GridCanvas {
         .then(|| self.visible_row_snapshot());
         let page_before = self.page_snapshot();
         let order_before = self.0.state.borrow().model.row_order_version();
+        // Filter snapshot before the command, compared after it, so that
+        // `on_filter_changed` only fires when the filters really changed
+        // (a no-op re-application, e.g. a quick-filter blur with the same
+        // text, stays silent).
+        let filters_before = is_filter_change
+            .then(|| self.0.state.borrow().model.filter_model());
         let out = self.0.state.borrow_mut().apply(cmd);
+        let filters_changed = filters_before.is_some_and(|before| {
+            before != self.0.state.borrow().model.filter_model()
+        });
         let page_after = self.page_snapshot();
         if let Some(before) = rows_before {
             self.start_row_slide(before);
@@ -294,7 +317,7 @@ impl GridCanvas {
                 cb();
             }
         }
-        if is_filter_change {
+        if filters_changed {
             let cb = self.0.on_filter_changed.borrow().clone();
             if let Some(cb) = cb {
                 cb();
@@ -450,13 +473,15 @@ impl GridCanvas {
         *self.0.on_sort_changed.borrow_mut() = Some(Rc::new(cb));
     }
 
-    /// Register a callback fired after every command that changes a column
-    /// filter: the filter row, the header filter popup, the value-list
-    /// filter, [`GridCanvas::set_filter_condition`] / [`GridCanvas::set_filter`]
-    /// and [`GridCanvas::clear_filters`].
+    /// Register a callback fired after a command that changes the column
+    /// filters — the filter row, the header filter popup, the value-list
+    /// filter, [`GridCanvas::set_filter_condition`] /
+    /// [`GridCanvas::set_filter`], [`GridCanvas::clear_filters`] and
+    /// [`GridCanvas::set_filter_model`].
     ///
-    /// Read the new state with [`GridCanvas::column_filters`]. In server-side
-    /// mode the grid does not filter the rows: the host re-queries its backend.
+    /// The callback fires only when the filters actually changed. Read the
+    /// new state with [`GridCanvas::filter_model`]. In server-side mode the
+    /// grid does not filter the rows: the host re-queries its backend.
     ///
     /// # Re-entrancy
     ///
@@ -466,22 +491,18 @@ impl GridCanvas {
         *self.0.on_filter_changed.borrow_mut() = Some(Rc::new(cb));
     }
 
-    /// Active column filters, sorted by column key: `(col_key, condition)`.
-    /// Empty when no filter is set. Pair with [`GridCanvas::set_on_filter_changed`].
-    pub fn column_filters(
-        &self,
-    ) -> Vec<(String, rs_grid_core::filter::FilterCondition)> {
-        let mut v: Vec<(String, rs_grid_core::filter::FilterCondition)> = self
-            .0
-            .state
-            .borrow()
-            .model
-            .filters
-            .iter()
-            .map(|(k, c)| (k.clone(), c.clone()))
-            .collect();
-        v.sort_by(|a, b| a.0.cmp(&b.0));
-        v
+    /// Snapshot of the active column filters: per-column conditions and
+    /// per-column value sets. Empty when nothing is filtered. Pass it back to
+    /// [`GridCanvas::set_filter_model`] to restore the same state.
+    pub fn filter_model(&self) -> FilterModel {
+        self.0.state.borrow().model.filter_model()
+    }
+
+    /// Replace every column filter with `model`, in one step (AG Grid's
+    /// `setFilterModel`). Columns absent from `model` lose their filter.
+    /// Fires [`GridCanvas::set_on_filter_changed`] when the filters change.
+    pub fn set_filter_model(&self, model: FilterModel) {
+        self.dispatch(GridCommand::SetFilterModel(model));
     }
 
     /// Register a callback fired when the current page or the page size
@@ -725,14 +746,28 @@ mod tests {
 
     #[test]
     fn only_filter_commands_change_the_filters() {
-        use super::changes_filters;
         use rs_grid_core::filter::FilterCondition;
+
+        use super::changes_filters;
 
         let filter_cmds = [
             GridCommand::SetColumnFilter {
                 col_key: "name".into(),
                 condition: FilterCondition::contains("a"),
             },
+            GridCommand::SetColumnValueFilter {
+                col_key: "name".into(),
+                values: Default::default(),
+            },
+            GridCommand::ClearColumnValueFilter {
+                col_key: "name".into(),
+            },
+            GridCommand::SetColumnFilterModel {
+                col_key: "name".into(),
+                condition: FilterCondition::default(),
+                values: None,
+            },
+            GridCommand::SetFilterModel(Default::default()),
             GridCommand::ClearAllFilters,
         ];
         for cmd in &filter_cmds {
@@ -740,5 +775,38 @@ mod tests {
         }
         assert!(!changes_filters(&GridCommand::ClearSort));
         assert!(!changes_filters(&GridCommand::SetShowFilterRow(true)));
+    }
+
+    #[test]
+    fn filter_commands_refetch_and_invalidate_in_server_side_mode() {
+        use rs_grid_core::filter::FilterCondition;
+
+        use super::{changes_filters, invalidates_cache, triggers_fetch};
+
+        let cmds = [
+            GridCommand::SetColumnValueFilter {
+                col_key: "name".into(),
+                values: Default::default(),
+            },
+            GridCommand::ClearColumnValueFilter {
+                col_key: "name".into(),
+            },
+            GridCommand::SetColumnFilterModel {
+                col_key: "name".into(),
+                condition: FilterCondition::contains("a"),
+                values: None,
+            },
+            GridCommand::SetFilterModel(Default::default()),
+        ];
+        for cmd in &cmds {
+            // Every filter mutation must be listed in all three tables, or
+            // the host's backend is silently out of step with the grid.
+            assert!(changes_filters(cmd), "{cmd:?} must notify the host");
+            assert!(triggers_fetch(cmd), "{cmd:?} must trigger a fetch");
+            assert!(
+                invalidates_cache(cmd),
+                "{cmd:?} must invalidate the cache"
+            );
+        }
     }
 }

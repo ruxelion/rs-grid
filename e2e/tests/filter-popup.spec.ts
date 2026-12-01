@@ -556,3 +556,63 @@ test.describe('floating filter row', () => {
     await expect(quickFilterInput(page)).toHaveValue('50000');
   });
 });
+
+// ── on_filter_changed ────────────────────────────────────────────────────
+// The harness mirrors every `on_filter_changed` as `"<fires>|<summary>"`
+// (`filter-state` span, e2e/leptos-harness/src/lib.rs). The summary lists
+// `column=Op:value` for each condition and `column[n]` for each checklist.
+const filterState = (page: Page) => page.getByTestId('filter-state');
+
+test.describe('on_filter_changed', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.goto('/');
+    await waitForPaint(page);
+    await enableFilterRow(page);
+  });
+
+  test('is silent until a filter actually changes', async ({ page }) => {
+    await expect(filterState(page)).toHaveText('');
+  });
+
+  test('Apply with a condition fires once with that condition', async ({
+    page,
+  }) => {
+    await openConditionEditor(page, NAME_FILTER_ROW_ICON);
+    await valueInput(page).fill('zzz-not-a-real-name-zzz');
+    await applyBtn(page).click();
+    await waitForPaint(page);
+    await expect(filterState(page)).toHaveText(
+      '1|name=Contains:zzz-not-a-real-name-zzz',
+    );
+  });
+
+  test('Clear on a filter that is set fires once more and empties the summary', async ({
+    page,
+  }) => {
+    await openConditionEditor(page, NAME_FILTER_ROW_ICON);
+    await valueInput(page).fill('zzz-not-a-real-name-zzz');
+    await applyBtn(page).click();
+    await waitForPaint(page);
+    await openFilterPopup(page, NAME_FILTER_ROW_ICON);
+    await clearBtn(page).click();
+    await waitForPaint(page);
+    await expect(filterState(page)).toHaveText('2|');
+  });
+
+  test('Clear on an untouched column does not fire', async ({ page }) => {
+    await openFilterPopup(page, NAME_FILTER_ROW_ICON);
+    await clearBtn(page).click();
+    await waitForPaint(page);
+    await expect(filterState(page)).toHaveText('');
+  });
+
+  test('unchecking a checklist value fires once and reports the value list', async ({
+    page,
+  }) => {
+    await openFilterPopup(page, ROLE_FILTER_ROW_ICON);
+    await valueCheckbox(page, 'CEO').uncheck();
+    await applyBtn(page).click();
+    await waitForPaint(page);
+    await expect(filterState(page)).toHaveText(/^1\|role\[\d+\]$/);
+  });
+});

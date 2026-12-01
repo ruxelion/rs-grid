@@ -787,12 +787,12 @@ impl GridCanvas {
                             .get(col_idx)
                             .map(|c| c.key.clone())
                             .unwrap_or_default();
-                    gc.dispatch(GridCommand::SetColumnFilter {
-                        col_key: col_key.clone(),
-                        condition: FilterCondition::default(),
-                    });
-                    gc.dispatch(GridCommand::ClearColumnValueFilter {
+                    // One atomic command: clears the condition and the
+                    // value set together, so `on_filter_changed` fires once.
+                    gc.dispatch(GridCommand::SetColumnFilterModel {
                         col_key,
+                        condition: FilterCondition::default(),
+                        values: None,
                     });
                 }
                 BuiltinAction::AutoSizeColumn => {
