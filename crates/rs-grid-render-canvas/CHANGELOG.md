@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.23](https://github.com/ruxelion/rs-grid/compare/rs-grid-render-canvas-v0.1.22...rs-grid-render-canvas-v0.1.23) - 2026-12-01
+
+### Other
+
+- updated the following local packages: rs-grid-scene
+
 ## [0.1.22](https://github.com/ruxelion/rs-grid/compare/rs-grid-render-canvas-v0.1.21...rs-grid-render-canvas-v0.1.22) - 2026-12-01
 
 ### Other

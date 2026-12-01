@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2](https://github.com/ruxelion/rs-grid/compare/rs-grid-scene-v0.5.1...rs-grid-scene-v0.5.2) - 2026-12-01
+
+### Other
+
+- updated the following local packages: rs-grid-core
+
 ## [0.5.1](https://github.com/ruxelion/rs-grid/compare/rs-grid-scene-v0.5.0...rs-grid-scene-v0.5.1) - 2026-12-01
 
 ### Other
